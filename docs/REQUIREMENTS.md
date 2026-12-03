@@ -9,7 +9,7 @@ Priority: M = initial core release must satisfy; S = planned improvement; L = la
 | DEV-03 | M | USB onboarding explains debugging authorization and how to revoke access; never bypass authorization. Phase 2 must fail closed when the ADB response lacks a stable transport ID. |
 | DEV-04 | S | Wireless ADB using explicit pairing/connection only; no network sweep or legacy insecure enablement. |
 | INV-01 | M | List packages visible to ADB for the supported user, including no-launcher and disabled packages where observable; identify partial inventory. |
-| INV-02 | M | Search/filter by label, package ID, install type, launcher state and findings; distinguish missing metadata from blank values. |
+| INV-02 | M | Search/filter by package ID, install type and launcher state; label and finding search are added only with their later authorized data sources. Distinguish missing metadata from blank values. |
 | INV-03 | M | Detail view: package/version, user, system status, enabled state, install source/timestamps and permissions when available; preserve provenance. |
 | APK-01 | M | Read installed APK paths where permitted; inspect base and split metadata, locale, label/icon resources and signer status; never execute APK. |
 | APK-02 | S | Local APK file analysis; SHA-256 and verified signer information; bounded archive parsing. |
@@ -28,6 +28,8 @@ Priority: M = initial core release must satisfy; S = planned improvement; L = la
 | NET-01 | L | Optional reputation lookups with explicit consent, disclosed destination and minimal payload; offline remains usable. |
 | REL-01 | M | Installable Windows build with documented prerequisites, tested onboarding and legal tool distribution path. |
 | REL-02 | S | Signed update artifacts and user-controlled updates; no silent installation. |
+
+Phase 3 implements the package/version/user/system/enabled/installer/timestamp and launcher-visibility subset of INV-01 through INV-03. Package labels/icons, permissions, findings and threat scoring are not collected in Phase 3; their absence is not reported as a negative finding. Inventory results cover what Android's package manager exposes for the selected profile through ADB and disclose visibility limitations.
 
 ## Nonfunctional requirements
 

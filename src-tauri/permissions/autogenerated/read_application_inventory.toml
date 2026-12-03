@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-application-inventory"
+description = "Enables the read_application_inventory command without any pre-configured scope."
+commands.allow = ["read_application_inventory"]
+
+[[permission]]
+identifier = "deny-read-application-inventory"
+description = "Denies the read_application_inventory command without any pre-configured scope."
+commands.deny = ["read_application_inventory"]

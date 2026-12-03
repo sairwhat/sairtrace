@@ -17,7 +17,15 @@ import { StatePanel } from "./StatePanel";
 
 const CONNECTION_POLL_MS = 5_000;
 
-export function DevicePanel() {
+export type DeviceSessionView = { revision: number | null; selectedDeviceId: number | null };
+
+export function DevicePanel({
+  monitoring = true,
+  onSessionChange,
+}: {
+  monitoring?: boolean;
+  onSessionChange?: (session: DeviceSessionView) => void;
+}) {
   const desktopShell = isDesktopShell();
   const [snapshot, setSnapshot] = useState<DeviceSnapshot | null>(null);
   const [metadata, setMetadata] = useState<DeviceMetadata | null>(null);
@@ -57,7 +65,7 @@ export function DevicePanel() {
         setError(null);
       } catch (cause) {
         const nextError = toDeviceApiError(cause);
-        if (!(background && nextError.code === "cancelled")) {
+        if (!(background && (nextError.code === "cancelled" || nextError.code === "busy"))) {
           setError(nextError);
           setAuthorized(false);
           snapshotRevision.current = null;
@@ -76,16 +84,31 @@ export function DevicePanel() {
   );
 
   useEffect(() => {
-    if (!desktopShell) return;
+    if (!desktopShell || !monitoring) return;
     void refresh();
     const timer = window.setInterval(() => void refresh(true), CONNECTION_POLL_MS);
     return () => {
       window.clearInterval(timer);
       const operationId = activeOperation.current;
       if (operationId) void cancelDeviceOperation(operationId).catch(() => undefined);
-      void clearDeviceSelection().catch(() => undefined);
     };
-  }, [desktopShell, refresh]);
+  }, [desktopShell, monitoring, refresh]);
+
+  useEffect(() => {
+    onSessionChange?.({
+      revision: snapshot?.revision ?? null,
+      selectedDeviceId: snapshot?.selected ?? null,
+    });
+  }, [onSessionChange, snapshot?.revision, snapshot?.selected]);
+
+  useEffect(
+    () => () => {
+      const operationId = activeOperation.current;
+      if (operationId) void cancelDeviceOperation(operationId).catch(() => undefined);
+      if (desktopShell) void clearDeviceSelection().catch(() => undefined);
+    },
+    [desktopShell],
+  );
 
   const cancelActive = async () => {
     const operationId = activeOperation.current;

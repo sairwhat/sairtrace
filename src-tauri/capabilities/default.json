@@ -8,6 +8,8 @@
     "allow-cancel-device-operation",
     "allow-select-device",
     "allow-clear-device-selection",
-    "allow-read-selected-device-metadata"
+    "allow-read-selected-device-metadata",
+    "allow-list-application-users",
+    "allow-read-application-inventory"
   ]
 }

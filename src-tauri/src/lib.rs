@@ -6,6 +6,11 @@ use std::{
 };
 
 use sairtrace_adb::AdbDeviceService;
+use sairtrace_core::application::{
+    AndroidUser, AndroidUserId, AndroidUserKind, ApplicationEnabledState, ApplicationInventory,
+    ApplicationInventoryService, ApplicationKind, ApplicationUsersSnapshot, InstalledApplication,
+    InventoryCompleteness, InventoryIssue, LauncherVisibility, Observation,
+};
 use sairtrace_core::device::{
     AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
     DeviceService, DeviceSnapshot, DeviceState, DeviceSummary, DeviceTransport, MetadataField,
@@ -22,7 +27,9 @@ pub fn run() {
             cancel_device_operation,
             select_device,
             clear_device_selection,
-            read_selected_device_metadata
+            read_selected_device_metadata,
+            list_application_users,
+            read_application_inventory
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the SairTrace desktop shell");
@@ -180,6 +187,31 @@ async fn read_selected_device_metadata(
     Ok(metadata.into())
 }
 
+#[tauri::command]
+async fn list_application_users(
+    state: State<'_, AppState>,
+    operation_id: String,
+) -> Result<ApplicationUsersSnapshotDto, UiError> {
+    let users = run_device_operation(&state, operation_id, |devices, cancellation| {
+        devices.list_application_users(&cancellation)
+    })
+    .await?;
+    Ok(users.into())
+}
+
+#[tauri::command]
+async fn read_application_inventory(
+    state: State<'_, AppState>,
+    operation_id: String,
+    user_id: u32,
+) -> Result<ApplicationInventoryDto, UiError> {
+    let inventory = run_device_operation(&state, operation_id, move |devices, cancellation| {
+        devices.read_application_inventory(AndroidUserId::from_raw(user_id), &cancellation)
+    })
+    .await?;
+    Ok(inventory.into())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiError {
@@ -207,6 +239,7 @@ impl From<DeviceError> for UiError {
             DeviceErrorCode::OutputLimitExceeded => "outputLimitExceeded",
             DeviceErrorCode::MalformedResponse => "malformedResponse",
             DeviceErrorCode::TooManyDevices => "tooManyDevices",
+            DeviceErrorCode::TooManyUsers => "tooManyUsers",
             DeviceErrorCode::NoSuchDevice => "noSuchDevice",
             DeviceErrorCode::DeviceNotReady => "deviceNotReady",
             DeviceErrorCode::UnsupportedTransport => "unsupportedTransport",
@@ -214,6 +247,8 @@ impl From<DeviceError> for UiError {
             DeviceErrorCode::SelectionRequired => "selectionRequired",
             DeviceErrorCode::SelectionExpired => "selectionExpired",
             DeviceErrorCode::AuthorizationRequired => "authorizationRequired",
+            DeviceErrorCode::UserNotAvailable => "userNotAvailable",
+            DeviceErrorCode::InventoryLimitExceeded => "inventoryLimitExceeded",
             DeviceErrorCode::Busy => "busy",
             DeviceErrorCode::InvalidOperationId => "invalidOperationId",
             DeviceErrorCode::Internal => "internal",
@@ -346,6 +381,161 @@ impl From<MetadataField> for MetadataFieldDto {
                     MetadataUnavailableReason::InvalidValue => "invalid",
                 }),
             },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AndroidUserDto {
+    id: u32,
+    kind: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationUsersSnapshotDto {
+    device_id: u64,
+    session_revision: u64,
+    users: Vec<AndroidUserDto>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", content = "value", rename_all = "camelCase")]
+enum ObservationDto<T> {
+    Available(T),
+    Unavailable,
+    Unsupported,
+    Unknown,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstalledApplicationDto {
+    package_id: String,
+    version_name: ObservationDto<String>,
+    version_code: ObservationDto<String>,
+    uid: ObservationDto<u32>,
+    kind: &'static str,
+    enabled_state: &'static str,
+    installer_package: ObservationDto<String>,
+    first_install_time: ObservationDto<String>,
+    last_update_time: ObservationDto<String>,
+    launcher_visibility: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationInventoryDto {
+    device_id: u64,
+    session_revision: u64,
+    user: AndroidUserDto,
+    applications: Vec<InstalledApplicationDto>,
+    completeness: &'static str,
+    issues: Vec<&'static str>,
+}
+
+impl<T> From<Observation<T>> for ObservationDto<T> {
+    fn from(value: Observation<T>) -> Self {
+        match value {
+            Observation::Available(value) => Self::Available(value),
+            Observation::Unavailable => Self::Unavailable,
+            Observation::Unsupported => Self::Unsupported,
+            Observation::Unknown => Self::Unknown,
+        }
+    }
+}
+
+fn map_observation<T, U>(value: Observation<T>, map: impl FnOnce(T) -> U) -> ObservationDto<U> {
+    match value {
+        Observation::Available(value) => ObservationDto::Available(map(value)),
+        Observation::Unavailable => ObservationDto::Unavailable,
+        Observation::Unsupported => ObservationDto::Unsupported,
+        Observation::Unknown => ObservationDto::Unknown,
+    }
+}
+
+impl From<AndroidUser> for AndroidUserDto {
+    fn from(user: AndroidUser) -> Self {
+        Self {
+            id: user.id.raw(),
+            kind: match user.kind {
+                AndroidUserKind::Primary => "primary",
+                AndroidUserKind::ManagedProfile => "managedProfile",
+                AndroidUserKind::Guest => "guest",
+                AndroidUserKind::Restricted => "restricted",
+                AndroidUserKind::Unknown => "unknown",
+            },
+        }
+    }
+}
+
+impl From<ApplicationUsersSnapshot> for ApplicationUsersSnapshotDto {
+    fn from(snapshot: ApplicationUsersSnapshot) -> Self {
+        Self {
+            device_id: snapshot.device_id.raw(),
+            session_revision: snapshot.session_revision,
+            users: snapshot.users.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<InstalledApplication> for InstalledApplicationDto {
+    fn from(application: InstalledApplication) -> Self {
+        Self {
+            package_id: application.package_id,
+            version_name: application.version_name.into(),
+            version_code: map_observation(application.version_code, |value| value.to_string()),
+            uid: application.uid.into(),
+            kind: match application.kind {
+                ApplicationKind::System => "system",
+                ApplicationKind::UpdatedSystem => "updatedSystem",
+                ApplicationKind::ThirdParty => "thirdParty",
+                ApplicationKind::Unknown => "unknown",
+            },
+            enabled_state: match application.enabled_state {
+                ApplicationEnabledState::Default => "default",
+                ApplicationEnabledState::Enabled => "enabled",
+                ApplicationEnabledState::Disabled => "disabled",
+                ApplicationEnabledState::DisabledByUser => "disabledByUser",
+                ApplicationEnabledState::DisabledUntilUsed => "disabledUntilUsed",
+                ApplicationEnabledState::Unknown => "unknown",
+            },
+            installer_package: application.installer_package.into(),
+            first_install_time: application.first_install_time.into(),
+            last_update_time: application.last_update_time.into(),
+            launcher_visibility: match application.launcher_visibility {
+                LauncherVisibility::Visible => "visible",
+                LauncherVisibility::NotVisible => "notVisible",
+                LauncherVisibility::Unknown => "unknown",
+                LauncherVisibility::Unsupported => "unsupported",
+            },
+        }
+    }
+}
+
+impl From<ApplicationInventory> for ApplicationInventoryDto {
+    fn from(inventory: ApplicationInventory) -> Self {
+        Self {
+            device_id: inventory.device_id.raw(),
+            session_revision: inventory.session_revision,
+            user: inventory.user.into(),
+            applications: inventory.applications.into_iter().map(Into::into).collect(),
+            completeness: match inventory.completeness {
+                InventoryCompleteness::Complete => "complete",
+                InventoryCompleteness::Partial => "partial",
+            },
+            issues: inventory
+                .issues
+                .into_iter()
+                .map(|issue| match issue {
+                    InventoryIssue::PackageDetailsUnavailable => "packageDetailsUnavailable",
+                    InventoryIssue::LauncherQueryUnavailable => "launcherQueryUnavailable",
+                    InventoryIssue::PackageManagerVisibilityMayBeLimited => {
+                        "packageManagerVisibilityMayBeLimited"
+                    }
+                })
+                .collect(),
         }
     }
 }

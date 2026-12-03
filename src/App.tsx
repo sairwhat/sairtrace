@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { BrandMark } from "./components/BrandMark";
 import { NavigationIcon, type NavigationIconName } from "./components/NavigationIcon";
 import { StatePanel } from "./components/StatePanel";
 import { DevicePanel } from "./components/DevicePanel";
+import { ApplicationInventoryPanel } from "./components/ApplicationInventoryPanel";
+import type { DeviceSessionView } from "./components/DevicePanel";
 
 type ViewId = "overview" | "inventory" | "trace" | "history";
 type ViewingMode = "simple" | "advanced";
@@ -28,10 +30,9 @@ const viewContent: Record<
   inventory: {
     title: "App inventory",
     description:
-      "Review installed apps and their details in a later phase.",
-    stateTitle: "App inventory is not available in this phase",
-    stateDescription:
-      "Phase 3 is not authorized. SairTrace has not collected package information.",
+      "Review installed packages and the information Android reports for the selected profile.",
+    stateTitle: "Select a device to inspect applications",
+    stateDescription: "Choose an authorized device on Overview, then return here to load its read-only inventory.",
   },
   trace: {
     title: "Activity trace",
@@ -54,6 +55,18 @@ const viewContent: Record<
 export function App() {
   const [activeView, setActiveView] = useState<ViewId>("overview");
   const [mode, setMode] = useState<ViewingMode>("simple");
+  const [deviceSession, setDeviceSession] = useState<DeviceSessionView>({
+    revision: null,
+    selectedDeviceId: null,
+  });
+  const handleSessionChange = useCallback((session: DeviceSessionView) => {
+    setDeviceSession((current) =>
+      current.revision === session.revision && current.selectedDeviceId === session.selectedDeviceId
+        ? current
+        : session,
+    );
+  }, []);
+  const sessionKey = `${deviceSession.revision ?? "none"}:${deviceSession.selectedDeviceId ?? "none"}`;
   const currentContent = viewContent[activeView];
 
   return (
@@ -96,7 +109,7 @@ export function App() {
             <p>Device inspection requires authorization and explicit selection.</p>
           </div>
         </section>
-        <p className="sidebar-version">DESKTOP · PHASE 2</p>
+        <p className="sidebar-version">DESKTOP · PHASE 3</p>
       </aside>
 
       <main className="main-content" id="main-content" tabIndex={-1}>
@@ -144,18 +157,27 @@ export function App() {
 
           <div className="content-grid">
             <div className="content-primary">
-              {activeView === "overview" ? (
-                <>
-                  <DevicePanel />
-                  <DeviceWorkflow />
-                </>
-              ) : (
+              <div hidden={activeView !== "overview"}>
+                <DevicePanel
+                  monitoring={activeView === "overview" || activeView === "inventory"}
+                  onSessionChange={handleSessionChange}
+                />
+              </div>
+              {activeView === "overview" ? <DeviceWorkflow /> : null}
+              {activeView === "inventory" ? (
+                <ApplicationInventoryPanel
+                  deviceId={deviceSession.selectedDeviceId}
+                  key={sessionKey}
+                  sessionRevision={deviceSession.revision}
+                />
+              ) : null}
+              {activeView === "trace" || activeView === "history" ? (
                 <StatePanel
                   description={currentContent.stateDescription}
                   kind={activeView === "history" ? "empty" : "unavailable"}
                   title={currentContent.stateTitle}
                 />
-              )}
+              ) : null}
             </div>
 
             <aside className="support-column" aria-label="Build information">
@@ -165,7 +187,7 @@ export function App() {
 
           <footer className="page-footer">
             <span className="footer-mark" aria-hidden="true">S</span>
-            <span>Phase 2 supports read-only connection checks and requested device metadata.</span>
+            <span>Phase 3 supports read-only application inventory for a selected Android profile.</span>
           </footer>
         </div>
       </main>
@@ -177,7 +199,7 @@ function DeviceWorkflow() {
   const steps = [
     { number: "01", title: "Confirm authorization", detail: "Select only a device you own or are permitted to inspect." },
     { number: "02", title: "Select one device", detail: "Every metadata request is bound to that current selection." },
-    { number: "03", title: "Request basic details", detail: "No app inventory or device changes are available in this phase." },
+    { number: "03", title: "Review applications", detail: "Inventory reads package metadata only; SairTrace cannot change applications." },
   ];
 
   return (
@@ -230,7 +252,7 @@ function SimpleAssurances() {
         </li>
         <li>
           <span className="assurance-check" aria-hidden="true">✓</span>
-          <span><strong>Reads basic metadata on request</strong><small>No app inventory, detection, permission changes, or removal.</small></span>
+          <span><strong>Inspects applications read-only</strong><small>No threat scoring, permission changes, disabling, or removal.</small></span>
         </li>
       </ul>
       <div className="card-footnote">

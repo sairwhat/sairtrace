@@ -1,8 +1,10 @@
 # Technical references
 
-Official references checked or identified on 2026-12-03. Recheck version-specific behavior during implementation; links are not evidence that SairTrace itself has been tested.
+Official references checked or identified on 2026-12-04. Recheck version-specific behavior during implementation; links are not evidence that SairTrace itself has been tested.
 
 - [Android Debug Bridge](https://developer.android.com/tools/adb) — device authorization, targeting, shell/package manager operations.
+- [Android 13 PackageManagerShellCommand source](https://android.googlesource.com/platform/frameworks/base/%2B/android-13.0.0_r24/services/core/java/com/android/server/pm/PackageManagerShellCommand.java) — Android 13 `pm list packages`, `list users`, and `query-activities` options and output generation.
+- [Android package visibility filtering](https://developer.android.com/training/package-visibility) and [PackageManager API](https://developer.android.com/reference/android/content/pm/PackageManager) — visibility caveats and package-manager intent query semantics.
 - [Android ADB command-line source](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/client/commandline.cpp) — current `-s` serial and `-t` transport-ID argument parsing.
 - [Android command-line tools](https://developer.android.com/tools) — SDK tool roles and acquisition.
 - [Android SDK Platform-Tools release notes](https://developer.android.com/tools/releases/platform-tools) — official Platform-Tools acquisition through SDK Manager or `sdkmanager`.

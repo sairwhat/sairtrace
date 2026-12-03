@@ -18,13 +18,13 @@ describe("SairTrace desktop shell", () => {
     expect(screen.queryByText(/apps scanned|risk score|threats found/i)).toBeNull();
   });
 
-  it("keeps app inventory outside the authorized phase", async () => {
+  it("requires a selected desktop device before showing an application inventory", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(screen.getByRole("button", { name: "App inventory" }));
-    expect(screen.getByRole("heading", { name: "App inventory is not available in this phase" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("Phase 3 is not authorized.");
+    expect(screen.getByRole("heading", { name: "Select an authorized device to inspect its applications" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Go to Overview");
   });
 
   it("uses the native bridge only in the desktop shell", () => {
@@ -61,11 +61,11 @@ describe("SairTrace desktop shell", () => {
     expect(screen.getByText("5, least privilege")).toBeTruthy();
   });
 
-  it("explains explicit selection and read-only metadata", () => {
+  it("explains explicit selection and read-only inspection", () => {
     render(<App />);
 
     expect(screen.getByText("Confirm authorization")).toBeTruthy();
-    expect(screen.getByText("No app inventory or device changes are available in this phase.")).toBeTruthy();
+    expect(screen.getByText("Inventory reads package metadata only; SairTrace cannot change applications.")).toBeTruthy();
   });
 
   it("keeps tracing and history states explicit rather than inventing activity", async () => {
