@@ -3,19 +3,32 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "./App";
+import { isDesktopShell } from "./deviceApi";
 
 afterEach(cleanup);
 
-describe("Phase 1 desktop shell", () => {
-  it("shows an honest unavailable state without sample device results", () => {
+describe("SairTrace desktop shell", () => {
+  it("explains that device access is available only in the desktop app without inventing data", () => {
     render(<App />);
 
     expect(screen.getByRole("heading", { level: 1, name: "See clearly. Decide safely." })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Skip to content" }).getAttribute("href")).toBe("#main-content");
-    expect(screen.getByRole("status").textContent).toContain(
-      "Device discovery and inspection are not implemented in this phase.",
-    );
+    expect(screen.getByRole("heading", { name: "Open the SairTrace desktop app to connect a device" })).toBeTruthy();
+    expect(screen.queryByText(/Device 1|ADB [0-9]/)).toBeNull();
     expect(screen.queryByText(/apps scanned|risk score|threats found/i)).toBeNull();
+  });
+
+  it("keeps app inventory outside the authorized phase", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "App inventory" }));
+    expect(screen.getByRole("heading", { name: "App inventory is not available in this phase" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Phase 3 is not authorized.");
+  });
+
+  it("uses the native bridge only in the desktop shell", () => {
+    expect(isDesktopShell()).toBe(false);
   });
 
   it("supports keyboard navigation between primary views", async () => {
@@ -45,14 +58,14 @@ describe("Phase 1 desktop shell", () => {
     expect(advanced.getAttribute("aria-pressed")).toBe("true");
     expect(simple.getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByRole("heading", { name: "Implementation details" })).toBeTruthy();
-    expect(screen.getByText("None granted")).toBeTruthy();
+    expect(screen.getByText("5, least privilege")).toBeTruthy();
   });
 
-  it("labels the planned workflow as unavailable product direction", () => {
+  it("explains explicit selection and read-only metadata", () => {
     render(<App />);
 
-    expect(screen.getByText("Planned")).toBeTruthy();
-    expect(screen.getByText("These are product goals, not actions available in this preview.")).toBeTruthy();
+    expect(screen.getByText("Confirm authorization")).toBeTruthy();
+    expect(screen.getByText("No app inventory or device changes are available in this phase.")).toBeTruthy();
   });
 
   it("keeps tracing and history states explicit rather than inventing activity", async () => {
@@ -61,10 +74,11 @@ describe("Phase 1 desktop shell", () => {
 
     await user.click(screen.getByRole("button", { name: "Activity trace" }));
     expect(screen.getByRole("heading", { name: "Activity trace" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("No device is monitored by this preview.");
+    expect(screen.getByRole("status").textContent).toContain("Activity tracing is not implemented or running.");
 
     await user.click(screen.getByRole("button", { name: "History" }));
     expect(screen.getByRole("status").textContent).toContain("No history has been recorded");
+    expect(screen.getByRole("status").textContent).toContain("No scan or activity history is stored.");
     expect(screen.getByRole("status").textContent).toContain("Local history is not implemented.");
   });
 });

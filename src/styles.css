@@ -518,12 +518,300 @@ main:focus-visible {
 }
 
 .workflow-card,
-.information-card {
+.information-card,
+.device-card {
   border: 1px solid var(--st-line);
   border-radius: 13px;
   padding: 20px;
   background: var(--st-surface);
   box-shadow: 0 5px 18px rgb(20 43 50 / 3%);
+}
+
+.device-card {
+  display: grid;
+  gap: 16px;
+}
+
+.device-card > .state-panel {
+  margin: 0;
+}
+
+.device-card-header,
+.metadata-heading-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.device-card-header h2,
+.metadata-heading-row h3 {
+  margin: 6px 0 0;
+  color: #273a40;
+  font-size: 16px;
+  font-weight: 660;
+  letter-spacing: -0.02em;
+}
+
+.device-card-header > div:first-child > p:last-child {
+  margin: 6px 0 0;
+  color: var(--st-ink-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.device-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.button-primary,
+.button-secondary {
+  min-height: 36px;
+  border-radius: 8px;
+  padding: 0 12px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.button-primary {
+  border: 1px solid var(--st-accent-dark);
+  color: #fff;
+  background: var(--st-accent-dark);
+}
+
+.button-primary:hover:not(:disabled) {
+  background: #075a55;
+}
+
+.button-secondary {
+  border: 1px solid #cedbdc;
+  color: #345057;
+  background: #fff;
+}
+
+.button-secondary:hover:not(:disabled) {
+  background: #f2f8f7;
+}
+
+.button-primary:disabled,
+.button-secondary:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+
+.adb-version {
+  margin: 0;
+  color: #65777d;
+  font-size: 10px;
+}
+
+.adb-version span {
+  padding: 0 4px;
+  color: #a1afb2;
+}
+
+.device-empty {
+  display: grid;
+  gap: 6px;
+  border: 1px solid #e2e9e9;
+  border-radius: 10px;
+  padding: 15px;
+  color: var(--st-ink-soft);
+  background: #f9fbfb;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.device-empty strong {
+  color: #344a50;
+  font-size: 12px;
+}
+
+.device-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid #e1e9e9;
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.device-row.is-selected {
+  border-color: #68aaa3;
+  background: #f3faf8;
+}
+
+.device-row-copy {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.device-row-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.device-row-title strong {
+  color: #344a50;
+  font-size: 11px;
+}
+
+.device-row-copy > p {
+  overflow: hidden;
+  margin: 0;
+  color: #66797e;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-identity-hint {
+  color: #718186;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.device-row-help {
+  color: #7b5b31;
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.device-status {
+  border-radius: 999px;
+  padding: 3px 7px;
+  font-size: 8px;
+  font-weight: 750;
+}
+
+.device-status--ready {
+  color: #14665f;
+  background: #e4f5f1;
+}
+
+.device-status--unauthorized,
+.device-status--offline,
+.device-status--unsupported {
+  color: #855519;
+  background: #fff3e2;
+}
+
+.authorization-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: #425960;
+  font-size: 10px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.authorization-check input {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--st-accent-dark);
+}
+
+.metadata-section {
+  border-top: 1px solid #e8eeee;
+  padding-top: 15px;
+}
+
+.metadata-heading-row {
+  align-items: center;
+}
+
+.metadata-heading-row h3 {
+  font-size: 13px;
+}
+
+.metadata-placeholder {
+  margin: 12px 0 0;
+  color: var(--st-ink-muted);
+  font-size: 10px;
+}
+
+.device-metadata {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+}
+
+.device-metadata > div {
+  min-width: 0;
+  border-radius: 8px;
+  padding: 9px;
+  background: #f5f8f8;
+}
+
+.device-metadata dt {
+  color: #6d7e83;
+  font-size: 9px;
+}
+
+.device-metadata dd {
+  overflow-wrap: anywhere;
+  margin: 4px 0 0;
+  color: #344a50;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.device-error {
+  border: 1px solid #efdbd5;
+  border-radius: 9px;
+  padding: 12px;
+  color: #793a32;
+  background: #fff8f6;
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.device-error > strong {
+  display: block;
+}
+
+.adb-setup {
+  border-top: 1px solid #f0e1dc;
+  margin-top: 10px;
+  padding-top: 10px;
+  color: #584c45;
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.adb-setup ol {
+  display: grid;
+  gap: 5px;
+  margin: 7px 0 0;
+  padding-left: 17px;
+}
+
+.adb-setup code {
+  border-radius: 4px;
+  padding: 1px 4px;
+  background: #f4ebe7;
+  font-size: 9px;
 }
 
 .workflow-heading {

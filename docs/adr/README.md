@@ -12,5 +12,6 @@ Status: Accepted direction = explicitly agreed high-level choice; Proposed = det
 | [0006](0006-phase-zero-build-identity.md) | Temporary build identifier and Windows icon | Proposed implementation defaults; owner review pending |
 | [0007](0007-phase-zero-toolchain.md) | Pinned Phase 0 toolchain and dependency baseline | Proposed implementation baseline; owner review pending |
 | [0008](0008-phase-one-shell-design.md) | Phase 1 shell, design tokens and UI testing approach | Proposed implementation details; owner review pending |
+| [0009](0009-adb-provisioning-and-session-binding.md) | User-managed ADB provisioning, typed operations and transport-session binding | Proposed implementation detail; Phase 2 authorized, owner review pending |
 
 New ADRs should record context, alternatives, decision, consequences, status and approval reference. Do not silently rewrite accepted decisions; supersede when needed.

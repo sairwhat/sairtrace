@@ -2,6 +2,7 @@ import { useState } from "react";
 import { BrandMark } from "./components/BrandMark";
 import { NavigationIcon, type NavigationIconName } from "./components/NavigationIcon";
 import { StatePanel } from "./components/StatePanel";
+import { DevicePanel } from "./components/DevicePanel";
 
 type ViewId = "overview" | "inventory" | "trace" | "history";
 type ViewingMode = "simple" | "advanced";
@@ -20,18 +21,17 @@ const viewContent: Record<
   overview: {
     title: "See clearly. Decide safely.",
     description:
-      "A calm workspace for understanding what is on your Android device, with every future finding tied to evidence.",
-    stateTitle: "No device data is available here",
-    stateDescription:
-      "Device discovery and inspection are not implemented in this phase. This screen contains no scan results.",
+      "Connect an authorized Android device for read-only connection checks and basic device details.",
+    stateTitle: "Device connection is not available",
+    stateDescription: "Open SairTrace on the desktop to use the native ADB connection service.",
   },
   inventory: {
     title: "App inventory",
     description:
-      "Review installed apps and their details after Android device support is implemented.",
-    stateTitle: "Inventory is not available yet",
+      "Review installed apps and their details in a later phase.",
+    stateTitle: "App inventory is not available in this phase",
     stateDescription:
-      "This preview has no device connection and has not collected package information.",
+      "Phase 3 is not authorized. SairTrace has not collected package information.",
   },
   trace: {
     title: "Activity trace",
@@ -39,7 +39,7 @@ const viewContent: Record<
       "A bounded, user-started way to investigate unexpected behavior is planned for a later phase.",
     stateTitle: "Tracing is not available yet",
     stateDescription:
-      "No device is monitored by this preview. Background tracing is not implemented or running.",
+      "Connection state can be checked on Overview. Activity tracing is not implemented or running.",
   },
   history: {
     title: "History",
@@ -47,7 +47,7 @@ const viewContent: Record<
       "Review past scans and actions after local history is implemented.",
     stateTitle: "No history has been recorded",
     stateDescription:
-      "This preview has not connected to a device or recorded device activity. Local history is not implemented.",
+      "No scan or activity history is stored. Local history is not implemented.",
   },
 };
 
@@ -93,10 +93,10 @@ export function App() {
           </span>
           <div>
             <h2 id="sidebar-note-title">Local by design</h2>
-            <p>This shell has no device access.</p>
+            <p>Device inspection requires authorization and explicit selection.</p>
           </div>
         </section>
-        <p className="sidebar-version">DESKTOP PREVIEW · PHASE 1</p>
+        <p className="sidebar-version">DESKTOP · PHASE 2</p>
       </aside>
 
       <main className="main-content" id="main-content" tabIndex={-1}>
@@ -144,13 +144,18 @@ export function App() {
 
           <div className="content-grid">
             <div className="content-primary">
-              <StatePanel
-                description={currentContent.stateDescription}
-                kind={activeView === "history" ? "empty" : "unavailable"}
-                title={currentContent.stateTitle}
-              />
-
-              {activeView === "overview" ? <PlannedWorkflow /> : null}
+              {activeView === "overview" ? (
+                <>
+                  <DevicePanel />
+                  <DeviceWorkflow />
+                </>
+              ) : (
+                <StatePanel
+                  description={currentContent.stateDescription}
+                  kind={activeView === "history" ? "empty" : "unavailable"}
+                  title={currentContent.stateTitle}
+                />
+              )}
             </div>
 
             <aside className="support-column" aria-label="Build information">
@@ -160,7 +165,7 @@ export function App() {
 
           <footer className="page-footer">
             <span className="footer-mark" aria-hidden="true">S</span>
-            <span>Phase 1 interface preview. No scan or device operation has run.</span>
+            <span>Phase 2 supports read-only connection checks and requested device metadata.</span>
           </footer>
         </div>
       </main>
@@ -168,24 +173,23 @@ export function App() {
   );
 }
 
-function PlannedWorkflow() {
+function DeviceWorkflow() {
   const steps = [
-    { number: "01", title: "Choose a device", detail: "Only after you authorize and select it." },
-    { number: "02", title: "Review evidence", detail: "Understand what was observed and what is unknown." },
-    { number: "03", title: "Choose safely", detail: "Any device change requires your explicit consent." },
+    { number: "01", title: "Confirm authorization", detail: "Select only a device you own or are permitted to inspect." },
+    { number: "02", title: "Select one device", detail: "Every metadata request is bound to that current selection." },
+    { number: "03", title: "Request basic details", detail: "No app inventory or device changes are available in this phase." },
   ];
 
   return (
     <section className="workflow-card" aria-labelledby="workflow-title">
       <div className="workflow-heading">
         <div>
-          <p className="eyebrow">THE INTENDED JOURNEY</p>
-          <h2 id="workflow-title">Built around deliberate decisions</h2>
+          <p className="eyebrow">DEVICE ACCESS</p>
+          <h2 id="workflow-title">A narrow, read-only first step</h2>
         </div>
-        <span className="planned-label">Planned</span>
       </div>
       <p className="workflow-intro">
-        These are product goals, not actions available in this preview.
+        SairTrace never exposes a general shell command in the desktop interface.
       </p>
       <ol className="workflow-steps">
         {steps.map((step) => (
@@ -214,24 +218,24 @@ function SimpleAssurances() {
         </span>
         <span className="eyebrow">SAFETY FIRST</span>
       </div>
-      <h2 id="assurances-title">What this preview does</h2>
+      <h2 id="assurances-title">What device access does</h2>
       <ul className="assurance-list">
         <li>
           <span className="assurance-check" aria-hidden="true">✓</span>
-          <span><strong>Shows the interface</strong><small>Navigation and viewing modes work locally.</small></span>
+          <span><strong>Validates local ADB</strong><small>Uses Android SDK Platform-Tools already installed on this computer.</small></span>
         </li>
         <li>
           <span className="assurance-check" aria-hidden="true">✓</span>
-          <span><strong>Leaves devices alone</strong><small>No ADB connection or device operation exists.</small></span>
+          <span><strong>Checks connection state</strong><small>Ready, unauthorized, offline, and unsupported states are shown honestly.</small></span>
         </li>
         <li>
           <span className="assurance-check" aria-hidden="true">✓</span>
-          <span><strong>Shows no scan results</strong><small>There is no live or sample device data.</small></span>
+          <span><strong>Reads basic metadata on request</strong><small>No app inventory, detection, permission changes, or removal.</small></span>
         </li>
       </ul>
       <div className="card-footnote">
         <span className="footnote-dot" aria-hidden="true" />
-        <span>Nothing is being monitored in the background.</span>
+        <span>Connection checks run only while the overview is open.</span>
       </div>
     </section>
   );
@@ -239,10 +243,10 @@ function SimpleAssurances() {
 
 function BuildDetails() {
   const details = [
-    { label: "Device adapter", value: "Not implemented" },
-    { label: "Registered commands", value: "None" },
-    { label: "Tauri API permissions", value: "None granted" },
-    { label: "Device data source", value: "None" },
+    { label: "Device adapter", value: "Independent Rust ADB adapter" },
+    { label: "Typed desktop commands", value: "5, least privilege" },
+    { label: "ADB discovery", value: "Validated SDK locations" },
+    { label: "Device operations", value: "Read only, selected target" },
   ];
 
   return (
@@ -265,7 +269,7 @@ function BuildDetails() {
         ))}
       </dl>
       <p className="card-footnote build-footnote">
-        These are build capabilities, not live device readings.
+        Device labels and metadata come from the current ADB response; no sample device data is used.
       </p>
     </section>
   );

@@ -6,7 +6,7 @@ Phase 0 was explicitly approved and merged on 2026-12-03. Phase 1 (Desktop Appli
 | --- | --- | --- |
 | 0 Foundation | **Owner-approved and merged.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks, native debug build, and Windows CI passed; no device mutation or scanner; unresolved decisions recorded |
 | 1 Shell/UI | **Owner-approved, manually accepted and merged** (`c2279fe`). Navigation, design tokens, Simple/Advanced shells, state components | Local keyboard/state tests and native window resize check passed; no device fixtures or fake live results |
-| 2 ADB | **Authorized; implementation in progress.** Secure tool discovery, typed read-only execution, explicit device/session selection, monitoring and metadata | Simulated authorization/multiple/offline/disconnect/timeout/cancellation tests; real USB read-only smoke test; compatibility plan and measured performance baselines |
+| 2 ADB | **Authorized; implementation on feature branch.** Secure Platform-Tools discovery, typed read-only execution, explicit serial + transport-session selection, connection monitoring and supported metadata | Simulated authorization/multiple/offline/disconnect/session-change/timeout/cancellation tests; real USB read-only smoke test; compatibility plan and measured performance baselines |
 | 3 Inventory | Per-user package listing, filtering, details, protection signals | Fixture + device comparisons; disabled/no-launcher/partial coverage; profile limitations visible |
 | 4 APK metadata | Base/splits, labels/icons/locales, signer/hash inspection | Benign fixtures with blank/normal/adaptive resources; malformed/oversized inputs safely rejected; tool license plan |
 | 5 Permissions | Declared/granted/special access probes | Known fixture grants and denial/unsupported states verified; no permission mutation |
@@ -44,9 +44,9 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 - Phase / branch / commit: 2 ADB Integration and Device Management / `feature/phase-2-adb-device-management` / implementation commit to be recorded.
 - Authorization (date and scope): Owner authorized Phase 2 on 2026-12-03: secure ADB discovery/validation and provisioning evaluation; typed execution with timeout/cancellation/errors; device states, selection, monitoring and supported metadata; UI integration and setup guidance; automated simulated-response/failure tests and real-device smoke where available. Application inventory, threat detection, permission modification, app removal, Phase 3 and later are excluded.
-- Implementation status: Authorized; implementation in progress.
-- Checks and evidence: To be recorded in [TESTING](TESTING.md).
-- Limitations / unresolved decisions: ADB and Android SDK environment variables were absent at preflight; no device was connected. Owner expects to provide an authorized device later for the read-only USB smoke. No ADB binary will be bundled or downloaded by the app; distribution remains subject to legal review.
+- Implementation status: Implemented on the feature branch; real-device acceptance pending. Not merged and not owner-approved.
+- Checks and evidence: 21 ADB adapter tests, 15 frontend tests, Clippy, formatting, workspace check, TypeScript, ESLint, and Vite build passed. Full workspace tests and Tauri debug build were blocked by the Windows memory/pagefile limit; see [TESTING](TESTING.md). No real ADB/device evidence yet.
+- Limitations / unresolved decisions: ADB and Android SDK environment variables were absent at preflight; no device was connected. Owner expects to provide an authorized device later for the read-only USB smoke. Platform-Tools output without a stable `transport_id` is listed but cannot be selected. No ADB binary will be bundled or downloaded by the app; distribution remains subject to legal review. Real-device performance and compatibility baselines remain pending.
 - Owner acceptance (date and scope): Pending.
 
 ## Phase record template

@@ -1,0 +1,349 @@
+use std::{
+    ffi::OsString,
+    io::{self, Read},
+    path::Path,
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use sairtrace_core::device::{CancellationToken, DeviceError, DeviceErrorCode};
+
+const MAX_OUTPUT_PER_STREAM: usize = 64 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdbOperation<'a> {
+    Version,
+    ListDevices,
+    ReadProperty {
+        serial: &'a str,
+        transport_id: &'a str,
+        property: &'static str,
+    },
+}
+
+impl AdbOperation<'_> {
+    fn arguments(self) -> Vec<OsString> {
+        match self {
+            Self::Version => vec![OsString::from("version")],
+            Self::ListDevices => vec![OsString::from("devices"), OsString::from("-l")],
+            Self::ReadProperty {
+                serial,
+                transport_id,
+                property,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("getprop"),
+                OsString::from(property),
+            ],
+        }
+    }
+
+    pub(crate) const fn timeout(self) -> Duration {
+        match self {
+            Self::Version => Duration::from_secs(3),
+            Self::ListDevices => Duration::from_secs(5),
+            Self::ReadProperty { .. } => Duration::from_secs(4),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ProcessOutput {
+    pub stdout: Vec<u8>,
+    pub success: bool,
+}
+
+pub(crate) trait ProcessExecutor: Send + Sync {
+    fn run(
+        &self,
+        executable: &Path,
+        operation: AdbOperation<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<ProcessOutput, DeviceError>;
+}
+
+#[derive(Default)]
+pub(crate) struct SystemProcessExecutor;
+
+impl ProcessExecutor for SystemProcessExecutor {
+    fn run(
+        &self,
+        executable: &Path,
+        operation: AdbOperation<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<ProcessOutput, DeviceError> {
+        if cancellation.is_cancelled() {
+            return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+        }
+
+        run_child(
+            build_adb_command(executable, operation),
+            operation.timeout(),
+            MAX_OUTPUT_PER_STREAM,
+            cancellation,
+        )
+    }
+}
+
+fn build_adb_command(executable: &Path, operation: AdbOperation<'_>) -> Command {
+    let mut command = Command::new(executable);
+    command.args(operation.arguments());
+    command
+        .env_remove("ANDROID_SERIAL")
+        .env_remove("ADB_SERVER_SOCKET")
+        .env_remove("ANDROID_ADB_SERVER_ADDRESS")
+        .env_remove("ANDROID_ADB_SERVER_PORT");
+    if let Some(parent) = executable.parent() {
+        command.current_dir(parent);
+    }
+    command
+}
+
+fn run_child(
+    mut command: Command,
+    timeout: Duration,
+    max_output_per_stream: usize,
+    cancellation: &CancellationToken,
+) -> Result<ProcessOutput, DeviceError> {
+    if cancellation.is_cancelled() {
+        return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+    }
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|_| DeviceError::new(DeviceErrorCode::InvalidAdbExecutable))?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = terminate(&mut child);
+        return Err(DeviceError::new(DeviceErrorCode::Internal));
+    };
+    let Some(stderr) = child.stderr.take() else {
+        let _ = terminate(&mut child);
+        return Err(DeviceError::new(DeviceErrorCode::Internal));
+    };
+
+    let output_exceeded = Arc::new(AtomicBool::new(false));
+    let stdout_exceeded = Arc::clone(&output_exceeded);
+    let stdout_thread =
+        thread::spawn(move || read_bounded(stdout, max_output_per_stream, stdout_exceeded));
+    let stderr_exceeded = Arc::clone(&output_exceeded);
+    let stderr_thread =
+        thread::spawn(move || read_bounded(stderr, max_output_per_stream, stderr_exceeded));
+
+    let started_at = Instant::now();
+    let (status, forced_error) = loop {
+        if cancellation.is_cancelled() {
+            break (terminate(&mut child), Some(DeviceErrorCode::Cancelled));
+        }
+        if started_at.elapsed() >= timeout {
+            break (terminate(&mut child), Some(DeviceErrorCode::TimedOut));
+        }
+        if output_exceeded.load(Ordering::SeqCst) {
+            break (
+                terminate(&mut child),
+                Some(DeviceErrorCode::OutputLimitExceeded),
+            );
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => break (Ok(status), None),
+            Ok(None) => thread::sleep(POLL_INTERVAL),
+            Err(_) => {
+                let _ = terminate(&mut child);
+                break (Err(()), Some(DeviceErrorCode::Internal));
+            }
+        }
+    };
+
+    if let Some(code) = forced_error {
+        let _ = stdout_thread.join();
+        let _ = stderr_thread.join();
+        return Err(DeviceError::new(code));
+    }
+
+    let stdout = stdout_thread
+        .join()
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+    let _stderr = stderr_thread
+        .join()
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+    let status = status.map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+    Ok(ProcessOutput {
+        stdout,
+        success: status.success(),
+    })
+}
+
+fn terminate(child: &mut Child) -> Result<ExitStatus, ()> {
+    let _ = child.kill();
+    child.wait().map_err(|_| ())
+}
+
+fn read_bounded<R: Read>(
+    reader: R,
+    limit: usize,
+    exceeded: Arc<AtomicBool>,
+) -> io::Result<Vec<u8>> {
+    let read_limit = limit.saturating_add(1) as u64;
+    let mut bytes = Vec::with_capacity(limit.min(8192));
+    reader.take(read_limit).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        exceeded.store(true, Ordering::SeqCst);
+        bytes.truncate(limit);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, process::Command, thread, time::Duration};
+
+    use super::run_child;
+    use super::{AdbOperation, build_adb_command};
+    use sairtrace_core::device::{CancellationToken, DeviceErrorCode};
+
+    const CHILD_MODE: &str = "SAIRTRACE_ADB_PROCESS_TEST_MODE";
+
+    #[test]
+    fn read_property_arguments_pin_both_selected_serial_and_transport_session() {
+        let arguments = AdbOperation::ReadProperty {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            property: "ro.product.model",
+        }
+        .arguments()
+        .into_iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+
+        assert_eq!(
+            arguments,
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "getprop",
+                "ro.product.model"
+            ]
+        );
+    }
+
+    #[test]
+    fn adb_server_environment_cannot_redirect_requests_to_another_host_or_device() {
+        let command = build_adb_command(
+            Path::new("adb"),
+            AdbOperation::ReadProperty {
+                serial: "USB-SERIAL-1",
+                transport_id: "17",
+                property: "ro.product.model",
+            },
+        );
+        let removed = command
+            .get_envs()
+            .filter(|&(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+
+        for variable in [
+            "ANDROID_SERIAL",
+            "ADB_SERVER_SOCKET",
+            "ANDROID_ADB_SERVER_ADDRESS",
+            "ANDROID_ADB_SERVER_PORT",
+        ] {
+            assert!(removed.iter().any(|candidate| candidate == variable));
+        }
+    }
+
+    #[test]
+    fn test_child_process() {
+        match std::env::var(CHILD_MODE).as_deref() {
+            Ok("sleep") => loop {
+                thread::sleep(Duration::from_secs(1));
+            },
+            Ok("output") => print!("{}", "x".repeat(4096)),
+            _ => {}
+        }
+    }
+
+    fn child_command(mode: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().expect("test executable path"));
+        command
+            .args([
+                "--exact",
+                "process::tests::test_child_process",
+                "--nocapture",
+            ])
+            .env(CHILD_MODE, mode);
+        command
+    }
+
+    #[test]
+    fn kills_child_after_timeout() {
+        let result = run_child(
+            child_command("sleep"),
+            Duration::from_millis(100),
+            4096,
+            &CancellationToken::new(),
+        );
+
+        assert_eq!(
+            result.expect_err("child should time out").code,
+            DeviceErrorCode::TimedOut
+        );
+    }
+
+    #[test]
+    fn cancellation_kills_only_the_adb_client_child() {
+        let token = CancellationToken::new();
+        let child_token = token.clone();
+        let handle = thread::spawn(move || {
+            run_child(
+                child_command("sleep"),
+                Duration::from_secs(5),
+                4096,
+                &child_token,
+            )
+        });
+
+        thread::sleep(Duration::from_millis(100));
+        token.cancel();
+        let error = handle
+            .join()
+            .expect("runner thread should finish")
+            .expect_err("child should be cancelled");
+
+        assert_eq!(error.code, DeviceErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn bounded_output_terminates_a_child_that_exceeds_the_limit() {
+        let result = run_child(
+            child_command("output"),
+            Duration::from_secs(3),
+            1024,
+            &CancellationToken::new(),
+        );
+
+        assert_eq!(
+            result.expect_err("child output should exceed limit").code,
+            DeviceErrorCode::OutputLimitExceeded
+        );
+    }
+}

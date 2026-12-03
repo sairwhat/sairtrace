@@ -68,6 +68,30 @@ Implementation commit: `0c7cbcc` on `feature/phase-1-shell-design-system`. Verif
 
 The tests cover keyboard tab/Enter navigation, active-page state, mode switching, state announcements, no invented results, and explicit trace/history limitations in JSDOM. Native resizing exercised a compact and expanded window size; visual screenshot review and screen-reader testing were not performed by the implementation agent. The owner completed manual UI acceptance and approved Phase 1 on 2026-12-03. No remote CI was triggered or awaited under the manual-only workflow policy. No Rust code changed in Phase 1, so Rust checks were not repeated. The release-profile build was not rerun; its Phase 0 memory limitation remains documented. No ADB, emulator or real device was used in Phase 1.
 
+## Phase 2 verification record (2026-12-03 to 2026-12-04, Asia/Singapore)
+
+Branch: `feature/phase-2-adb-device-management`. Host: Windows x64, Rust/Cargo 1.100.1 stable MSVC, Node.js 26.13.1, pnpm 12.23.0. ADB is not installed; `ANDROID_SDK_ROOT` and `ANDROID_HOME` are unset. No emulator or Android device is connected. All ADB response tests below use synthetic fixtures and do not claim device compatibility.
+
+| Command / check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Passed. |
+| `cargo check --workspace --locked --jobs 1` | Passed after integration changes; core, ADB adapter, and Tauri host compile in check mode. A rerun after the Tauri debug-build memory failure could not load target metadata (`can't find crate for std` / invalid rmeta), indicating the local build cache was left unusable by the failed memory-constrained compile. |
+| `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings` | Passed. |
+| `cargo test -p sairtrace-adb --locked --jobs 1 -- --test-threads=1` | Passed; 21 tests covering path discovery, synthetic device states, multiple devices, explicit serial/transport targeting, missing identity, session changes, malformed/failed responses, partial metadata, timeout, output bounds, cancellation and environment overrides. Doc tests: 0. |
+| `cargo test --workspace --locked --jobs 1 -- --test-threads=1` | Could not complete: rustc failed allocating memory while compiling the Tauri host test harness (`STATUS_STACK_BUFFER_OVERRUN`). The targeted ADB adapter tests passed separately. |
+| `node node_modules/eslint/bin/eslint.js .` | Passed. |
+| `node node_modules/typescript/bin/tsc --noEmit` | Passed. |
+| `node node_modules/vitest/vitest.mjs run` | Passed; 15 tests across 3 files, including authorization, target selection, setup guidance, cancellation, keyboard navigation, and unavailable future-phase views. |
+| `node node_modules/vite/bin/vite.js build` | Passed; production frontend assets generated. |
+| `pnpm.cmd run check` | Wrapper attempt exited 134 from a Node/V8 memory allocation failure during `tsc`; the individual lint, typecheck, test and Vite build commands were then run directly and passed. |
+| `pnpm.cmd tauri build --debug --no-bundle` | Not completed: Windows could not map dependency metadata because the paging file was too small (`os error 1455`). No application startup smoke was possible from this build attempt. |
+| Real authorized USB smoke | Pending owner-provided device. Do not substitute simulated output for this acceptance item. |
+| Performance/compatibility baseline | Pending real ADB and device access; none was fabricated. |
+
+No release-profile build or installer packaging was run. No GitHub Actions workflow was triggered or awaited. The Phase 0 release-profile memory limitation remains open. Phase 2 is still unmerged and pending real-device verification and owner acceptance.
+
+After the failed Tauri build, a later TypeScript check hit Node/V8 allocation failure and a Vitest worker could not start (`3221226505`). Those were resource failures before checks executed; the earlier direct TypeScript and 15-test runs passed. A post-build Cargo check also could not load the local target metadata. No clean build or dependency reinstall was attempted because the configured paging resources are insufficient.
+
 ## Gate report
 
 Record exact commands, exit statuses, test counts, relevant commit, platform/tool versions, manual steps, skipped tests and blockers. A fixture pass is not a hardware pass. Release requires clean-machine setup, security review and validated supported matrix.
