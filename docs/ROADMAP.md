@@ -1,11 +1,11 @@
 # Roadmap
 
-Phase 0 was explicitly approved and merged on 2026-12-03. Phase 1 (Desktop Application Shell and Design System) is owner-approved and manually accepted on 2026-12-03; its merge to `main` is being recorded. Phase 2 (ADB Integration and Device Management) is authorized on 2026-12-03. Phase 3 and later remain **not authorized**. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
+Phase 0 was explicitly approved and merged on 2026-12-03. Phase 1 (Desktop Application Shell and Design System) was owner-approved and manually accepted on 2026-12-03, then merged to `main` as `c2279fe`. Phase 2 (ADB Integration and Device Management) is authorized on 2026-12-03. Phase 3 and later remain **not authorized**. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
 
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
 | 0 Foundation | **Owner-approved and merged.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks, native debug build, and Windows CI passed; no device mutation or scanner; unresolved decisions recorded |
-| 1 Shell/UI | **Owner-approved and manually accepted.** Navigation, design tokens, Simple/Advanced shells, state components | Local keyboard/state tests and native window resize check passed; no device fixtures or fake live results |
+| 1 Shell/UI | **Owner-approved, manually accepted and merged** (`c2279fe`). Navigation, design tokens, Simple/Advanced shells, state components | Local keyboard/state tests and native window resize check passed; no device fixtures or fake live results |
 | 2 ADB | **Authorized; implementation in progress.** Secure tool discovery, typed read-only execution, explicit device/session selection, monitoring and metadata | Simulated authorization/multiple/offline/disconnect/timeout/cancellation tests; real USB read-only smoke test; compatibility plan and measured performance baselines |
 | 3 Inventory | Per-user package listing, filtering, details, protection signals | Fixture + device comparisons; disabled/no-launcher/partial coverage; profile limitations visible |
 | 4 APK metadata | Base/splits, labels/icons/locales, signer/hash inspection | Benign fixtures with blank/normal/adaptive resources; malformed/oversized inputs safely rejected; tool license plan |
@@ -33,12 +33,12 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 1 record
 
-- Phase / branch / commit: 1 Desktop Application Shell and Design System / `feature/phase-1-shell-design-system` / implementation `0c7cbcc`; merge commit to be recorded.
+- Phase / branch / commit: 1 Desktop Application Shell and Design System / `feature/phase-1-shell-design-system` / implementation `0c7cbcc`; merged to `main` as `c2279fe`.
 - Authorization (date and scope): Owner authorized Phase 1 on 2026-12-03; Phase 2 was separately authorized on 2026-12-03.
-- Implementation status: Implemented, manually accepted and owner-approved; merge in progress.
+- Implementation status: Implemented, manually accepted, owner-approved and merged to `main`.
 - Checks and evidence: See [TESTING](TESTING.md); keyboard/state tests, local frontend checks, Tauri debug build and native resize smoke passed.
 - Limitations / unresolved decisions: No Android device features were included; screen-reader testing was not recorded; design identity remains provisional.
-- Owner acceptance (date and scope): Approved 2026-12-03; manual UI acceptance completed; merge to `main` authorized.
+- Owner acceptance (date and scope): Approved 2026-12-03; manual UI acceptance completed; merge to `main` authorized and completed.
 
 ## Phase 2 record
 
