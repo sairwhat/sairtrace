@@ -62,6 +62,7 @@ Implementation commit: `0c7cbcc` on `feature/phase-1-shell-design-system`. Verif
 | --- | --- |
 | `pnpm check` | Passed: ESLint, TypeScript, 9 Vitest tests across 2 files, and Vite production build. |
 | `pnpm test` after pinning `@testing-library/user-event` 14.6.14 | Passed: the same 9 tests. No application source changed between these test runs. |
+| `pnpm.cmd run typecheck` after the final test-library pin | Passed (`tsc --noEmit`). The PowerShell `pnpm` shim failed to load `Split-Path`; invoking the installed `.cmd` entry point worked. |
 | `pnpm tauri build --debug --no-bundle` | Passed incrementally; produced `target/debug/sairtrace-tauri.exe`. The configured window is 1180×760 with 720×480 minimum logical dimensions. |
 | Native startup and resize smoke | Launched hidden; process stayed alive. Win32 resize changed outer bounds from 1196×799 to 800×560 and then 1180×760. Only the launched process was stopped. This checked window resizing, not screenshot appearance. |
 
