@@ -1,11 +1,11 @@
 # Roadmap
 
-Baseline: all phases **not started / not authorized** in this bundle. Phase 0 is the proposed next phase. Owner approval is required before phase work, merge and next phase. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
+Phase 0 was explicitly approved for merge on 2026-12-03. Phase 1 (Desktop Application Shell and Design System) is authorized and in progress; Phase 2 and later remain **not authorized**. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
 
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
-| 0 Foundation | Repo/environment audit, workspace, minimal Tauri build, docs, CI | Build/test/lint smoke checks; no device mutation or scanner; unresolved decisions recorded |
-| 1 Shell/UI | Navigation, design tokens, Simple/Advanced shells, state components | Keyboard/resizing checks; clearly labeled fixtures only; no fake live results |
+| 0 Foundation | **Owner-approved; merge authorized.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks, native debug build, and Windows CI passed; no device mutation or scanner; unresolved decisions recorded |
+| 1 Shell/UI | **Authorized; implementation in progress.** Navigation, design tokens, Simple/Advanced shells, state components | Keyboard/resizing checks; clearly labeled fixtures only; no fake live results |
 | 2 ADB | Tool discovery, explicit USB device/session selection, capabilities, safe runner | Multiple/unauthorized/offline/disconnect tests; real USB read-only smoke test; compatibility plan and measured performance baselines |
 | 3 Inventory | Per-user package listing, filtering, details, protection signals | Fixture + device comparisons; disabled/no-launcher/partial coverage; profile limitations visible |
 | 4 APK metadata | Base/splits, labels/icons/locales, signer/hash inspection | Benign fixtures with blank/normal/adaptive resources; malformed/oversized inputs safely rejected; tool license plan |
@@ -21,6 +21,24 @@ Baseline: all phases **not started / not authorized** in this bundle. Phase 0 is
 | 14 Release | Docs, support, security reporting, release artifacts | Owner approves release, license/signing/distribution gates resolved, checksums and release notes |
 
 Linux/macOS and wireless support are later work unless explicitly scheduled and validated. Release blocking requirements in REQUIREMENTS.md cannot be skipped by declaring a phase complete. If real-device access is unavailable, report blocker; do not substitute emulators for OEM compatibility claims.
+
+## Phase 0 record
+
+- Phase / branch / commit: 0 Foundation / `feature/phase-0-foundation` / implementation commit `c8c60cf`; merge commit to be recorded after merge.
+- Authorization (date and scope): Owner authorized Phase 0 on 2026-12-03 for environment/repository preflight, foundation implementation, checks, documentation, commit and push. The initial authorization excluded Phase 1 and merge; both were separately approved on 2026-12-03.
+- Implementation status: Implemented and owner-approved; merge authorized.
+- Checks and evidence: See [TESTING](TESTING.md); GitHub Actions run 47023360504 passed on commit `9dc860e`.
+- Limitations / unresolved decisions: No ADB/device capabilities; Windows release-profile build exceeds available memory; project license, production identity/icon, target minimum OS, distribution and signing remain open.
+- Owner acceptance (date and scope): Approved 2026-12-03; Phase 0 implementation accepted and merge authorized.
+
+## Phase 1 record
+
+- Phase / branch / commit: 1 Desktop Application Shell and Design System / feature branch to be recorded.
+- Authorization (date and scope): Owner authorized Phase 1 on 2026-12-03; Phase 2 is not authorized.
+- Implementation status: In progress.
+- Checks and evidence: To be recorded at phase review.
+- Limitations / unresolved decisions: No Android device features in this phase; design identity remains provisional.
+- Owner acceptance (date and scope): Pending.
 
 ## Phase record template
 

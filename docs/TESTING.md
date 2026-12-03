@@ -1,5 +1,9 @@
 # Testing strategy
 
+## Development verification policy
+
+Routine verification is local and incremental. Run only the checks relevant to changed code; reuse installed dependencies and build caches. Do not repeat tests, clean builds or dependency installation when the tested code and lockfiles are unchanged. Do not trigger or wait for remote CI during routine development. GitHub Actions remains available only through manual `workflow_dispatch`; pushes and pull requests must not trigger it. Run full Tauri debug builds when native integration or phase acceptance requires them. Defer routine release-profile builds and installer packaging until Phase 13. Never skip relevant security or functional verification merely to save time.
+
 ## Layers
 
 - Rust unit tests for types, validators, rule determinism, protection policy, command construction, parser bounds and state transitions.
@@ -30,6 +34,26 @@
 
 Create benign synthetic Android fixture apps for normal/blank label, hidden launcher, controlled activity launch and permissions as needed. No actual malware needed for routine tests. Use local controlled events instead of intrusive behavior. Document expected source and purpose. Keep fixtures reproducible and distinguish from real scan reports. Measure scan latency, memory, cancellation responsiveness and rule false positives using defined datasets; establish numeric targets after baseline measurements. No accuracy marketing claims without representative evaluation.
 
+## Phase 0 verification record (2026-12-03)
+
+Environment: Windows x64; Rustup 1.29.3; Rust/Cargo 1.100.1 stable `x86_64-pc-windows-msvc`; rustfmt and Clippy; MSVC 19.52.37029; Windows SDK 10.0.26100.0; Node.js 26.13.1; pnpm 12.23.0; WebView2 Runtime 159.0.4402.36.
+
+| Command / check | Result |
+| --- | --- |
+| `pnpm install --frozen-lockfile` | Passed; lockfile current and pnpm supply-chain policy check passed (198/198 entries). |
+| `cargo fmt --all -- --check` | Passed. |
+| `cargo check --workspace --locked --jobs 1` | Passed. |
+| `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings` | Passed. |
+| `cargo test --workspace --locked --jobs 1` | Passed; workspace and doc-test targets ran, with zero Rust tests currently defined. |
+| `pnpm check` | Passed: ESLint, TypeScript, 1 Vitest test, and Vite production build. |
+| `cargo build --workspace --locked --jobs 1` | Passed (debug profile). |
+| `pnpm tauri build --debug --no-bundle` | Passed; produced `target/debug/sairtrace-tauri.exe`. |
+| Run `target/debug/sairtrace-tauri.exe` outside the sandbox | Process stayed alive for the 5-second startup smoke interval and was then stopped; no visual/manual UX assessment was performed. The sandbox attempt was denied with Windows error 5. |
+| `pnpm tauri build --no-bundle` (release profile, one Cargo job) | Failed: rustc optimizing the Windows dependency exited after a memory allocation failure (`STATUS_STACK_BUFFER_OVERRUN`). This is recorded, not treated as a product-code failure; Phase 0 CI uses the successful debug profile. |
+| Dependency license metadata audit | Passed metadata coverage: 152 frontend packages and 405 registry Cargo packages had license expressions; the 2 local Cargo crates are unpublished. No legal conclusion or project license selection. |
+
+GitHub Actions run [47023070790](https://github.com/sairwhat/sairtrace/actions/runs/47023070790) initially failed before dependency installation: `actions/setup-node` could not find pnpm because the optional pnpm cache was configured before pnpm itself was installed. That cache configuration was removed. The Windows rerun [47023360504](https://github.com/sairwhat/sairtrace/actions/runs/47023360504) on commit `9dc860e` passed every step, including toolchain/dependency setup, Rust formatting, Clippy, Rust tests, frontend checks and the Tauri debug build. No application checks ran in the initial failed job because those steps were skipped. No ADB is installed and no emulator or real Android device was used. There is no device compatibility, scan, detection, or remediation evidence. Packaging, `pnpm tauri dev`, clean-machine install, and visual UX review were not run.
+
 ## Gate report
 
-Record exact commands, exit statuses, test counts, relevant commit, platform/tool versions, manual steps, skipped tests and blockers. A fixture pass is not a hardware pass. Release requires clean-machine setup, security review and validated supported matrix. No test outcomes are claimed by this bundle.
+Record exact commands, exit statuses, test counts, relevant commit, platform/tool versions, manual steps, skipped tests and blockers. A fixture pass is not a hardware pass. Release requires clean-machine setup, security review and validated supported matrix.

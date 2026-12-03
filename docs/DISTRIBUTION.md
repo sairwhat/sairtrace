@@ -2,6 +2,8 @@
 
 No backend, cloud database or account required for the core. Proposed Windows-first distribution through GitHub Releases; Linux/macOS packages later after native validation. Tauri packaging candidates: Windows MSI/NSIS, Linux AppImage/deb/rpm where supported, macOS dmg. These are candidate formats, not generated artifacts.
 
+Phase 0 reviewed dependency license metadata from the locked graphs: 152 frontend packages and 405 registry Cargo packages had license expressions; the two local crates are unpublished. No project license was selected and this check is not a legal determination. Third-party notices, license text obligations, transitive dependency provenance and release redistribution terms still require review before distribution.
+
 ## Android tools
 
 SDK tool licensing and redistribution remain unresolved. Do not commit or bundle downloaded Google SDK binaries or accept terms on behalf of users until distribution review. Initial development can use user-provided officially installed ADB and Build Tools, with clear discovery/version checks and manual official installation guidance. Evaluate distribution alternatives individually, including provenance, license texts, notices and platform-specific dependencies. ADB source license does not automatically authorize redistribution of Google's packaged SDK binaries. Do not use arbitrary mirrors. Document any external Java runtime needs. A public release must provide a lawful, usable acquisition path.

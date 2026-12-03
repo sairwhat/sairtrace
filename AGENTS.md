@@ -12,6 +12,14 @@ Apply these rules to all work in this repository. Read README.md, docs/PRODUCT.m
 6. Manage branches, commits and pushes within authorized scope; use a feature branch, no force pushes, destructive resets, secret commits or direct protected-branch changes. Do not merge or release without explicit approval. If authentication or permissions prevent a push, report it rather than requesting credentials in chat.
 7. Stop after reporting the phase. Wait for the owner's approval before merging or starting the next phase; approval must be recorded with scope and date.
 
+## Development verification policy
+
+- GitHub Actions is manual-only: workflows must not run on `push` or `pull_request`; retain `workflow_dispatch` for owner-requested runs.
+- Do not trigger or wait for remote CI during routine development. Use local incremental builds, formatting, linting and relevant tests as the primary verification.
+- Reuse installed dependencies and incremental build artifacts. Do not reinstall dependencies or repeat checks when the relevant code and lockfiles have not changed.
+- Run the checks relevant to each change. Never omit needed functional or security verification to save time.
+- Run a full Tauri debug build when native integration changes or phase acceptance requires it. Defer routine release-profile builds and installer packaging until the distribution phase.
+
 ## Security invariants
 
 - Operate only on devices explicitly authorized by their owner/operator. No root, bootloader unlocking, device-policy bypass or privilege escalation.
