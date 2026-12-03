@@ -1,6 +1,6 @@
 # ADR 0010: Batched, profile-scoped application inventory
 
-- Status: Proposed implementation detail; Phase 3 authorized 2026-12-04; owner review pending.
+- Status: Implemented and owner-approved 2026-12-04; merged to `main`.
 - Date: 2026-12-04
 
 ## Context
@@ -39,4 +39,4 @@ Apply hard limits of 64 profiles, 4,096 package rows, 4 MiB package-list output,
 
 ## Approval reference
 
-The owner authorized Phase 3 on 2026-12-04 with the scope and exclusions recorded in [ROADMAP](../ROADMAP.md). This ADR documents the proposed implementation detail; owner acceptance is pending.
+The owner authorized Phase 3 on 2026-12-04 with the scope and exclusions recorded in [ROADMAP](../ROADMAP.md), then confirmed ADB was working and manually accepted the application inventory interface. The owner approved merging Phase 3 to `main` on 2026-12-04. Implementation and verification evidence are recorded in [TESTING](../TESTING.md).

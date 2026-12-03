@@ -154,11 +154,15 @@ Branch: `feature/phase-3-application-inventory`, implementation commit `9b5b1d5`
 | Launcher visibility query | `cmd package query-activities --brief --components --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER` exited successfully and returned 85 component rows across 85 package IDs, all matching package-list entries. Output contained only component rows; package identifiers were not retained. A no-match result is shown only as package-manager evidence and is not a threat classification. |
 | Installer-source availability | The batched package-list output included an installer field on all 475 rows. The batch `dumpsys package` response had no `installSource=` records; the UI therefore reports the package-manager installer value, and other source fields remain unavailable/unknown. |
 | `pnpm.cmd tauri build --debug --no-bundle` | Passed. Vite and the incremental native Tauri debug build completed with the low-memory settings. No release profile or installer was built. |
-| Native application startup and inventory UI smoke | Incomplete. The debug build passed. A sandboxed launch failed while creating WebView2 with error `0x800700AA` (requested resource is in use); an isolated-profile retry returned Windows access denied. After requesting elevated execution for the normal per-user WebView2 profile, the process reported a responsive `SairTrace` window, but later Windows UI Automation found no visible top-level window. Owner confirmation/manual UI smoke is pending. The live Rust service result does not count as app-level UI verification. |
+| Native application startup and inventory UI smoke | The native Tauri debug build passed. The owner subsequently confirmed the application was open and manually ran/accepted the inventory interface on 2026-12-04. This owner acceptance completes the app-level UI check; the earlier automation limitations are retained here as historical troubleshooting evidence. |
 
 The package dump cap is 16 MiB per stream, above the measured 9,901,991-byte response; it remains a hard limit. The adapter accepts at most 4,096 packages and 64 profiles, and the UI renders 100 rows per page. The only real-device profile exercised was the primary profile on this Galaxy A71 / Android 13 / API 33. Secondary/work profiles and other OEM/Android versions remain unverified. Package visibility and `dumpsys` text-format limitations are disclosed in the UI and ADR 0010.
 
-No GitHub Actions workflow was triggered or awaited. No dependencies were installed or reinstalled. The app launch troubleshooting did not change tracked configuration or application code. Phase 3 remains unapproved and must not be merged. See [ADR 0010](adr/0010-phase-three-application-inventory.md) for the implementation decision and limits.
+No GitHub Actions workflow was triggered or awaited. No dependencies were installed or reinstalled. The app launch troubleshooting did not change tracked configuration or application code.
+
+## Phase 3 acceptance (2026-12-04)
+
+The owner approved Phase 3 after confirming ADB was working and manually verifying and accepting the application inventory interface. The owner authorized merging the Phase 3 branch to `main`. This approval does not include Phase 4 implementation decisions beyond the separate Phase 4 authorization recorded in [ROADMAP](ROADMAP.md). See [ADR 0010](adr/0010-phase-three-application-inventory.md) for the implementation decision and limits.
 
 ## Gate report
 

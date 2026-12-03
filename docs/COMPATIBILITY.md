@@ -14,7 +14,7 @@ Phase 0/1 host build, startup and native window resizing were verified on the de
 | Transport | USB authorized/unauthorized/offline, reconnect/session-ID change, multiple devices, missing driver, emulator, ADB server mismatch | Authorized USB discovery, disconnect invalidation and automatic rediscovery without stale selection verified on one Samsung device; simulated state/parser/session tests pass; emulator, driver and multiple-device hardware cases pending |
 | Android | Several API levels across intended support range, at least AOSP emulator and available OEM devices | Samsung Galaxy A71, Android 13/API 33 only; other devices and versions not tested |
 | Profiles | Primary user, secondary user, work profile, restricted/managed user; explicit user addressing | The Rust service enumerated one primary profile on the Galaxy A71; other profile kinds remain untested |
-| Inventory | Third-party, system, updated system, disabled, no-launcher, split APK, unreadable APK | Rust service read-only smoke returned 475 packages with system, updated-system, third-party, enabled-state and launcher observations; native Tauri inventory UI smoke remains pending |
+| Inventory | Third-party, system, updated system, disabled, no-launcher, split APK, unreadable APK | Rust service read-only smoke returned 475 packages with system, updated-system, third-party, enabled-state and launcher observations. Owner manually verified and accepted the native inventory interface on 2026-12-04; split APK/resource behavior is Phase 4 verification. |
 | Trace | Foreground activity, overlay, competing activity, OEM-limited logs, no observable event | Not tested |
 | Remediation | Disposable third-party fixture, system/role/policy denial, stale target, interrupted operation | Not tested |
 
@@ -24,4 +24,4 @@ For each test record host OS/arch, ADB/tool versions, Android API and OEM/model 
 
 Phase 2's minimum real-device smoke and a host-specific runtime baseline were completed on 2026-12-04. The broader validation matrix remains open. Record only redacted device model/API, authorization, explicit selection, requested metadata, and connection outcomes. Do not infer compatibility beyond this one device or from simulated tests.
 
-The Phase 3 native Tauri debug build passed. Its inventory UI smoke remains pending because the WebView2 app process did not expose a visible window to automation; see [TESTING](TESTING.md). The live Rust adapter smoke verifies the core service against one real profile, not the desktop UI.
+The Phase 3 native Tauri debug build passed. The owner manually verified and accepted the inventory interface on 2026-12-04. The live Rust adapter smoke verifies the core service against one real profile; see [TESTING](TESTING.md). Phase 4 resource and signer behavior remains to be verified.
