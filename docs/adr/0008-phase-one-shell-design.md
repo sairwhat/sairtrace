@@ -1,6 +1,6 @@
 # ADR 0008 — Phase 1 shell and design system
 
-Status: Proposed implementation details; Phase 1 is authorized and owner acceptance is pending.
+Status: Phase 1 implementation details owner-approved on 2026-12-03 after manual UI acceptance.
 
 Context: The project needs a desktop shell that can be reviewed before device access exists. Phase 1 must provide working navigation and Simple/Advanced presentation while avoiding invented device state. Keyboard and responsive behavior need local tests without a browser service or backend.
 

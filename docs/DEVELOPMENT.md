@@ -28,4 +28,4 @@ Remote: https://github.com/sairwhat/sairtrace.git. The repository was bootstrapp
 
 ## Phase boundaries
 
-Phase 0 established the tooling and honest shell. Phase 1 adds only the desktop presentation shell; it does not add device access, app inventory, scanning or deletion. SDK binary bundling, updater and production signing are also absent. Phase 1 awaits owner acceptance, and Phase 2 authorization is recorded in [ROADMAP](ROADMAP.md). Do not select a software license on behalf of the owner.
+Phase 0 established the tooling and honest shell. Phase 1 added the desktop presentation shell and was owner-approved after manual UI acceptance on 2026-12-03; its merge is being recorded. Phase 2 is authorized for ADB integration and read-only device management. Inventory, detection, permission changes and removal remain outside scope; Phase 3 is not authorized. Do not select a software license or accept Android SDK terms on behalf of the owner.
