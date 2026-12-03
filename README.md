@@ -4,7 +4,7 @@ Reveal. Trace. Remove. *(Proposed tagline)*
 
 SairTrace is a desktop Android application inspector designed to help users identify, investigate and safely remove unwanted, hidden or suspicious applications from devices they own or are authorized to manage. It uses Android Debug Bridge (ADB) without requiring root. It is not a certified antivirus and cannot guarantee malware detection or removal.
 
-**Status:** Phase 0 and Phase 1 are owner-approved and merged. Phase 2 (ADB integration and device management) was approved on 2026-12-04 and its merge to `main` was authorized; the read-only USB smoke on one Samsung Galaxy A71 (Android 13/API 33) and the full evidence are in [TESTING](docs/TESTING.md). Phase 3 (application inventory and inspection) is authorized and in progress on `feature/phase-3-application-inventory`; it is not approved for merge. Phase 4 and later remain unauthorized. The development host has Android SDK Platform-Tools 37.0.3-16887417 installed; SairTrace does not bundle or download ADB. Detection, permission changes and removal remain out of scope. This one-device smoke does not establish broader compatibility. Windows is the proposed first release target; Linux and macOS remain future targets. The repository is [sairwhat/sairtrace](https://github.com/sairwhat/sairtrace.git).
+**Status:** Phases 0–3 are owner-approved and merged. Phase 3 (application inventory and inspection) was manually accepted on 2026-12-04. Phase 4 (APK metadata and resource extraction) is authorized and in progress on `feature/phase-4-apk-metadata`; it is not approved for merge. Phase 5 and later remain unauthorized. The read-only Galaxy A71 Android 13 inventory verification is in [TESTING](docs/TESTING.md). The development host has Android SDK Platform-Tools 37.0.3-16887417 installed; SairTrace does not bundle or download ADB. Threat scoring, permission changes, disabling and removal remain out of scope. This one-device probe does not establish broader compatibility. Windows is the proposed first release target; Linux and macOS remain future targets. The repository is [sairwhat/sairtrace](https://github.com/sairwhat/sairtrace.git).
 
 ## Product direction
 
@@ -34,7 +34,7 @@ SairTrace is a desktop Android application inspector designed to help users iden
 
 ## Getting started
 
-See [DEVELOPMENT](docs/DEVELOPMENT.md) for setup and local verification. Phase 2 discovers an existing Android SDK Platform-Tools installation, lists connection states, supports explicit authorized device selection, and reads basic metadata only on request. Phase 3 is adding a read-only, per-user application inventory with session-bound results. ADB is not bundled or downloaded. Threat analysis, remediation, installers, and broad device compatibility remain unimplemented or unverified.
+See [DEVELOPMENT](docs/DEVELOPMENT.md) for setup and local verification. Phase 2 discovers an existing Android SDK Platform-Tools installation, lists connection states, supports explicit authorized device selection, and reads basic metadata only on request. Phase 3 adds a read-only, per-user application inventory with session-bound results; Phase 4 adds local APK metadata and resource extraction. ADB is not bundled or downloaded. Threat analysis, remediation, installers, and broad device compatibility remain unimplemented or unverified.
 
 ## License
 

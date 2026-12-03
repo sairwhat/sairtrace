@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod discovery;
+mod inventory;
 mod process;
 mod service;
 

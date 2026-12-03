@@ -138,6 +138,32 @@ Non-blocking technical debt recorded at approval:
 
 These items do not change the Phase 2 test results above. Release-profile builds remain deferred under the local-first verification policy.
 
+## Phase 3 verification (2026-12-04)
+
+Branch: `feature/phase-3-application-inventory`, implementation commit `9b5b1d5`. Checks used the documented low-memory configuration (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_PROFILE_DEV_DEBUG=0`) and reused the existing Cargo/pnpm installations and incremental target cache.
+
+| Command / check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Passed. |
+| `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings` | Passed. |
+| `cargo test --workspace --locked --jobs 1 -- --test-threads=1` | Passed: 37 Rust tests (36 ADB adapter tests and 1 Tauri host test), 0 failures. Covers user/package/dump/launcher parsers, malformed and oversized responses, updated system and enabled-state mapping, typed fixed commands, cancellation, partial fields, output bounds and session invalidation. |
+| `pnpm.cmd check` | Passed: ESLint, TypeScript, 20 frontend tests across 4 files and Vite production build. UI tests cover explicit selected-session requirement, filters/details, unknown/no-launcher copy, cancellation, stale response rejection and 100-row pagination. |
+| Authorized ADB Android 13 command probe | Passed on the owner-authorized Galaxy A71. Commands were pinned to its selected serial and current transport ID; both identifiers were omitted from output and documentation. `pm list users` returned one profile (ID 0); profile display labels were not retained. |
+| Rust inventory service live-device smoke | Passed using the application adapter against exactly one ready USB match for the owner-specified model/product. The service selected the current revision and pinned the session for profile listing and inventory. ADB 37.0.3-16887417; one primary profile; 475 packages; completeness `Complete`. Aggregate kinds: 373 system, 39 updated system, 63 third-party, 0 unknown. Version name/code, UID and both timestamps were available for all 475; installer package was available for 101 and unavailable for 374; enabled state was known for all 475. Launcher results: 85 visible, 390 not visible, 0 unknown/unsupported. No serial, transport ID or package name was printed or retained. All operations were read-only. |
+| Batched package list and dump | `pm list packages -U -i --show-versioncode --user 0` returned 475 rows; all had version code, UID and installer fields. `dumpsys package` returned 119,496 lines / 9,901,991 bytes with 547 package blocks across sections. The active `Packages:` section had 508 unique entries; 475 matched the selected-profile package list. Active blocks contained 508 version-name, install-time and update-time fields; 78 contained the updated-system flag. Duplicate factory-package entries in `Hidden system packages:` were excluded. No package names or raw output were retained. |
+| Launcher visibility query | `cmd package query-activities --brief --components --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER` exited successfully and returned 85 component rows across 85 package IDs, all matching package-list entries. Output contained only component rows; package identifiers were not retained. A no-match result is shown only as package-manager evidence and is not a threat classification. |
+| Installer-source availability | The batched package-list output included an installer field on all 475 rows. The batch `dumpsys package` response had no `installSource=` records; the UI therefore reports the package-manager installer value, and other source fields remain unavailable/unknown. |
+| `pnpm.cmd tauri build --debug --no-bundle` | Passed. Vite and the incremental native Tauri debug build completed with the low-memory settings. No release profile or installer was built. |
+| Native application startup and inventory UI smoke | The native Tauri debug build passed. The owner subsequently confirmed the application was open and manually ran/accepted the inventory interface on 2026-12-04. This owner acceptance completes the app-level UI check; the earlier automation limitations are retained here as historical troubleshooting evidence. |
+
+The package dump cap is 16 MiB per stream, above the measured 9,901,991-byte response; it remains a hard limit. The adapter accepts at most 4,096 packages and 64 profiles, and the UI renders 100 rows per page. The only real-device profile exercised was the primary profile on this Galaxy A71 / Android 13 / API 33. Secondary/work profiles and other OEM/Android versions remain unverified. Package visibility and `dumpsys` text-format limitations are disclosed in the UI and ADR 0010.
+
+No GitHub Actions workflow was triggered or awaited. No dependencies were installed or reinstalled. The app launch troubleshooting did not change tracked configuration or application code.
+
+## Phase 3 acceptance (2026-12-04)
+
+The owner approved Phase 3 after confirming ADB was working and manually verifying and accepting the application inventory interface. The owner authorized merging the Phase 3 branch to `main`. This approval does not include Phase 4 implementation decisions beyond the separate Phase 4 authorization recorded in [ROADMAP](ROADMAP.md). See [ADR 0010](adr/0010-phase-three-application-inventory.md) for the implementation decision and limits.
+
 ## Gate report
 
 Record exact commands, exit statuses, test counts, relevant commit, platform/tool versions, manual steps, skipped tests and blockers. A fixture pass is not a hardware pass. Release requires clean-machine setup, security review and validated supported matrix.

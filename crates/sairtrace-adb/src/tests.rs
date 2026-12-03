@@ -6,9 +6,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use sairtrace_core::device::{
-    AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceService, DeviceState,
-    DeviceTransport, MetadataField, MetadataUnavailableReason,
+use sairtrace_core::{
+    application::{AndroidUserId, ApplicationInventoryService},
+    device::{
+        AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceService, DeviceState,
+        DeviceTransport, MetadataField, MetadataUnavailableReason,
+    },
 };
 
 use crate::{
@@ -31,6 +34,24 @@ enum RecordedOperation {
         serial: String,
         transport_id: String,
         property: &'static str,
+    },
+    ListUsers {
+        serial: String,
+        transport_id: String,
+    },
+    ListPackages {
+        serial: String,
+        transport_id: String,
+        user_id: u32,
+    },
+    DumpPackages {
+        serial: String,
+        transport_id: String,
+    },
+    QueryLaunchers {
+        serial: String,
+        transport_id: String,
+        user_id: u32,
     },
 }
 
@@ -75,6 +96,38 @@ impl ProcessExecutor for FakeExecutor {
                 serial: serial.to_owned(),
                 transport_id: transport_id.to_owned(),
                 property,
+            },
+            AdbOperation::ListUsers {
+                serial,
+                transport_id,
+            } => RecordedOperation::ListUsers {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+            },
+            AdbOperation::ListPackages {
+                serial,
+                transport_id,
+                user_id,
+            } => RecordedOperation::ListPackages {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+                user_id,
+            },
+            AdbOperation::DumpPackages {
+                serial,
+                transport_id,
+            } => RecordedOperation::DumpPackages {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+            },
+            AdbOperation::QueryLaunchers {
+                serial,
+                transport_id,
+                user_id,
+            } => RecordedOperation::QueryLaunchers {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+                user_id,
             },
         };
         self.operations
@@ -592,4 +645,205 @@ fn cancellation_before_refresh_never_starts_a_process() {
         DeviceErrorCode::Cancelled
     );
     assert!(fixture.executor.operations().is_empty());
+}
+
+#[test]
+fn application_inventory_is_batched_per_user_and_pinned_to_selected_session() {
+    use sairtrace_core::application::{
+        ApplicationEnabledState, ApplicationKind, InventoryCompleteness, LauncherVisibility,
+        Observation,
+    };
+
+    let devices = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let package_dump = reply(
+        "Packages:\n  Package [com.example.tool] (abc):\n    versionName=1.2.3\n    flags=[ HAS_CODE ]\n    firstInstallTime=2024-01-02 03:04:05\n    lastUpdateTime=2024-02-03 04:05:06\n    User 0: installed=true enabled=1\n",
+    );
+    let fixture = service_with([
+        version_reply(),
+        devices.clone(),
+        version_reply(),
+        devices.clone(),
+        reply("Users:\n  UserInfo{0:Owner:13} running\n"),
+        devices.clone(),
+        version_reply(),
+        devices.clone(),
+        reply("Users:\n  UserInfo{0:Owner:13} running\n"),
+        reply("package:com.example.tool versionCode:123 installer=com.android.vending uid:10123\n"),
+        package_dump,
+        reply("com.example.tool/.MainActivity\n"),
+        devices,
+    ]);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh device");
+    let selected = snapshot.devices.first().expect("device");
+    fixture
+        .service
+        .select(selected.id, snapshot.revision, true)
+        .expect("authorized device selection");
+
+    let users = fixture
+        .service
+        .list_application_users(&CancellationToken::new())
+        .expect("list selected device profiles");
+    assert_eq!(users.device_id, selected.id);
+    assert_eq!(users.session_revision, snapshot.revision);
+    assert_eq!(users.users.len(), 1);
+
+    let inventory = fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("read-only selected profile inventory");
+    assert_eq!(inventory.device_id, selected.id);
+    assert_eq!(inventory.session_revision, snapshot.revision);
+    assert_eq!(inventory.completeness, InventoryCompleteness::Complete);
+    assert_eq!(inventory.applications.len(), 1);
+    let app = &inventory.applications[0];
+    assert_eq!(app.package_id, "com.example.tool");
+    assert_eq!(app.version_name, Observation::Available("1.2.3".into()));
+    assert_eq!(app.version_code, Observation::Available(123));
+    assert_eq!(app.uid, Observation::Available(10123));
+    assert_eq!(app.kind, ApplicationKind::ThirdParty);
+    assert_eq!(app.enabled_state, ApplicationEnabledState::Enabled);
+    assert_eq!(app.launcher_visibility, LauncherVisibility::Visible);
+
+    let operations = fixture.executor.operations();
+    assert!(operations.contains(&RecordedOperation::ListUsers {
+        serial: "USB-A".into(),
+        transport_id: "5".into(),
+    }));
+    assert!(operations.contains(&RecordedOperation::ListPackages {
+        serial: "USB-A".into(),
+        transport_id: "5".into(),
+        user_id: 0,
+    }));
+    assert!(operations.contains(&RecordedOperation::DumpPackages {
+        serial: "USB-A".into(),
+        transport_id: "5".into(),
+    }));
+    assert!(operations.contains(&RecordedOperation::QueryLaunchers {
+        serial: "USB-A".into(),
+        transport_id: "5".into(),
+        user_id: 0,
+    }));
+}
+
+#[test]
+fn inventory_discards_results_when_the_selected_transport_session_changes() {
+    let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let fixture = service_with([
+        version_reply(),
+        present.clone(),
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply("package:com.example.tool versionCode:1 installer=null uid:10123\n"),
+        reply(
+            "Packages:\n  Package [com.example.tool] (abc):\n    versionName=1\n    flags=[ HAS_CODE ]\n",
+        ),
+        reply("com.example.tool/.MainActivity\n"),
+        device_list_reply(""),
+    ]);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh device");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select device");
+
+    assert_eq!(
+        fixture
+            .service
+            .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+            .expect_err("disconnected transport invalidates inventory")
+            .code,
+        DeviceErrorCode::SelectionExpired
+    );
+    assert_eq!(
+        fixture
+            .service
+            .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+            .expect_err("stale selection is not reusable")
+            .code,
+        DeviceErrorCode::SelectionRequired
+    );
+}
+
+#[test]
+fn missing_batched_metadata_is_reported_as_partial_with_unknown_fields() {
+    use sairtrace_core::application::{
+        ApplicationEnabledState, ApplicationKind, InventoryCompleteness, InventoryIssue,
+        LauncherVisibility, Observation,
+    };
+
+    let devices = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let fixture = service_with([
+        version_reply(),
+        devices.clone(),
+        version_reply(),
+        devices.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply("package:com.example.tool versionCode:1 installer=null uid:10123\n"),
+        failed_reply("device-private package diagnostics omitted\n"),
+        reply("com.example.tool/.MainActivity\n"),
+        devices,
+    ]);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh device");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select device");
+
+    let inventory = fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("basic package list remains usable");
+    let app = &inventory.applications[0];
+    assert_eq!(inventory.completeness, InventoryCompleteness::Partial);
+    assert!(
+        inventory
+            .issues
+            .contains(&InventoryIssue::PackageDetailsUnavailable)
+    );
+    assert_eq!(app.version_name, Observation::Unknown);
+    assert_eq!(app.kind, ApplicationKind::Unknown);
+    assert_eq!(app.enabled_state, ApplicationEnabledState::Unknown);
+    assert_eq!(app.launcher_visibility, LauncherVisibility::Visible);
+}
+
+#[test]
+fn cancelled_inventory_does_not_start_or_retarget_any_adb_request() {
+    let fixture = service_with([
+        version_reply(),
+        device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n"),
+    ]);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh device");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select device");
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+
+    assert_eq!(
+        fixture
+            .service
+            .read_application_inventory(AndroidUserId::from_raw(0), &cancellation)
+            .expect_err("cancellation must stop inventory before execution")
+            .code,
+        DeviceErrorCode::Cancelled
+    );
+    assert_eq!(
+        fixture.executor.operations(),
+        vec![RecordedOperation::Version, RecordedOperation::ListDevices]
+    );
 }

@@ -13,7 +13,10 @@ use std::{
 
 use sairtrace_core::device::{CancellationToken, DeviceError, DeviceErrorCode};
 
-const MAX_OUTPUT_PER_STREAM: usize = 64 * 1024;
+const MAX_CONTROL_OUTPUT: usize = 64 * 1024;
+const MAX_PACKAGE_LIST_OUTPUT: usize = 4 * 1024 * 1024;
+const MAX_PACKAGE_DUMP_OUTPUT: usize = 16 * 1024 * 1024;
+const MAX_LAUNCHER_OUTPUT: usize = 2 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,24 @@ pub(crate) enum AdbOperation<'a> {
         serial: &'a str,
         transport_id: &'a str,
         property: &'static str,
+    },
+    ListUsers {
+        serial: &'a str,
+        transport_id: &'a str,
+    },
+    ListPackages {
+        serial: &'a str,
+        transport_id: &'a str,
+        user_id: u32,
+    },
+    DumpPackages {
+        serial: &'a str,
+        transport_id: &'a str,
+    },
+    QueryLaunchers {
+        serial: &'a str,
+        transport_id: &'a str,
+        user_id: u32,
     },
 }
 
@@ -45,6 +66,72 @@ impl AdbOperation<'_> {
                 OsString::from("getprop"),
                 OsString::from(property),
             ],
+            Self::ListUsers {
+                serial,
+                transport_id,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("pm"),
+                OsString::from("list"),
+                OsString::from("users"),
+            ],
+            Self::ListPackages {
+                serial,
+                transport_id,
+                user_id,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("pm"),
+                OsString::from("list"),
+                OsString::from("packages"),
+                OsString::from("-U"),
+                OsString::from("-i"),
+                OsString::from("--show-versioncode"),
+                OsString::from("--user"),
+                OsString::from(user_id.to_string()),
+            ],
+            Self::DumpPackages {
+                serial,
+                transport_id,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("dumpsys"),
+                OsString::from("package"),
+            ],
+            Self::QueryLaunchers {
+                serial,
+                transport_id,
+                user_id,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("cmd"),
+                OsString::from("package"),
+                OsString::from("query-activities"),
+                OsString::from("--brief"),
+                OsString::from("--components"),
+                OsString::from("--user"),
+                OsString::from(user_id.to_string()),
+                OsString::from("-a"),
+                OsString::from("android.intent.action.MAIN"),
+                OsString::from("-c"),
+                OsString::from("android.intent.category.LAUNCHER"),
+            ],
         }
     }
 
@@ -53,6 +140,22 @@ impl AdbOperation<'_> {
             Self::Version => Duration::from_secs(3),
             Self::ListDevices => Duration::from_secs(5),
             Self::ReadProperty { .. } => Duration::from_secs(4),
+            Self::ListUsers { .. } => Duration::from_secs(8),
+            Self::ListPackages { .. } => Duration::from_secs(20),
+            Self::DumpPackages { .. } => Duration::from_secs(30),
+            Self::QueryLaunchers { .. } => Duration::from_secs(20),
+        }
+    }
+
+    pub(crate) const fn max_output_bytes(self) -> usize {
+        match self {
+            Self::Version
+            | Self::ListDevices
+            | Self::ReadProperty { .. }
+            | Self::ListUsers { .. } => MAX_CONTROL_OUTPUT,
+            Self::ListPackages { .. } => MAX_PACKAGE_LIST_OUTPUT,
+            Self::DumpPackages { .. } => MAX_PACKAGE_DUMP_OUTPUT,
+            Self::QueryLaunchers { .. } => MAX_LAUNCHER_OUTPUT,
         }
     }
 }
@@ -89,7 +192,7 @@ impl ProcessExecutor for SystemProcessExecutor {
         run_child(
             build_adb_command(executable, operation),
             operation.timeout(),
-            MAX_OUTPUT_PER_STREAM,
+            operation.max_output_bytes(),
             cancellation,
         )
     }
@@ -242,6 +345,84 @@ mod tests {
                 "getprop",
                 "ro.product.model"
             ]
+        );
+    }
+
+    #[test]
+    fn application_inventory_uses_bounded_fixed_commands_and_numeric_users() {
+        let list_arguments = AdbOperation::ListPackages {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            user_id: 10,
+        }
+        .arguments()
+        .into_iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            list_arguments,
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "pm",
+                "list",
+                "packages",
+                "-U",
+                "-i",
+                "--show-versioncode",
+                "--user",
+                "10",
+            ]
+        );
+
+        let launcher_arguments = AdbOperation::QueryLaunchers {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            user_id: 10,
+        }
+        .arguments()
+        .into_iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            launcher_arguments,
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "cmd",
+                "package",
+                "query-activities",
+                "--brief",
+                "--components",
+                "--user",
+                "10",
+                "-a",
+                "android.intent.action.MAIN",
+                "-c",
+                "android.intent.category.LAUNCHER",
+            ]
+        );
+        assert_eq!(
+            AdbOperation::DumpPackages {
+                serial: "S",
+                transport_id: "2"
+            }
+            .timeout(),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            AdbOperation::DumpPackages {
+                serial: "S",
+                transport_id: "2"
+            }
+            .max_output_bytes(),
+            16 * 1024 * 1024
         );
     }
 

@@ -130,6 +130,7 @@ pub enum DeviceErrorCode {
     OutputLimitExceeded,
     MalformedResponse,
     TooManyDevices,
+    TooManyUsers,
     NoSuchDevice,
     DeviceNotReady,
     UnsupportedTransport,
@@ -137,6 +138,8 @@ pub enum DeviceErrorCode {
     SelectionRequired,
     SelectionExpired,
     AuthorizationRequired,
+    UserNotAvailable,
+    InventoryLimitExceeded,
     Busy,
     InvalidOperationId,
     Internal,
@@ -174,6 +177,9 @@ impl DeviceError {
             DeviceErrorCode::TooManyDevices => {
                 "ADB reported more devices than this application can safely display."
             }
+            DeviceErrorCode::TooManyUsers => {
+                "This device reports more Android profiles than SairTrace can safely display."
+            }
             DeviceErrorCode::NoSuchDevice => {
                 "That device is no longer in the current connection list. Refresh and select again."
             }
@@ -192,6 +198,12 @@ impl DeviceError {
             }
             DeviceErrorCode::AuthorizationRequired => {
                 "Confirm that you own or are authorized to inspect this device before continuing."
+            }
+            DeviceErrorCode::UserNotAvailable => {
+                "That Android profile is no longer available. Refresh the profile list and try again."
+            }
+            DeviceErrorCode::InventoryLimitExceeded => {
+                "This profile has more applications than SairTrace can safely process in one inventory. No partial list was shown."
             }
             DeviceErrorCode::Busy => {
                 "Another ADB request is already running. Wait or cancel it first."
