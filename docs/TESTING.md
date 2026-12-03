@@ -70,7 +70,7 @@ The tests cover keyboard tab/Enter navigation, active-page state, mode switching
 
 ## Phase 2 verification record (2026-12-03 to 2026-12-04, Asia/Singapore)
 
-Branch: `feature/phase-2-adb-device-management`. Host: Windows x64, Rust/Cargo 1.100.1 stable MSVC, Node.js 26.13.1, pnpm 12.23.0. ADB is not installed; `ANDROID_SDK_ROOT` and `ANDROID_HOME` are unset. No emulator or Android device is connected. All ADB response tests below use synthetic fixtures and do not claim device compatibility.
+Implementation commit: `091b2d8` on `feature/phase-2-adb-device-management`. Host: Windows x64, Rust/Cargo 1.100.1 stable MSVC, Node.js 26.13.1, pnpm 12.23.0. ADB is not installed; `ANDROID_SDK_ROOT` and `ANDROID_HOME` are unset. No emulator or Android device is connected. All ADB response tests below use synthetic fixtures and do not claim device compatibility.
 
 | Command / check | Result |
 | --- | --- |

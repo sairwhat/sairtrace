@@ -42,7 +42,7 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 2 record
 
-- Phase / branch / commit: 2 ADB Integration and Device Management / `feature/phase-2-adb-device-management` / implementation commit to be recorded.
+- Phase / branch / commit: 2 ADB Integration and Device Management / `feature/phase-2-adb-device-management` / implementation `091b2d8`.
 - Authorization (date and scope): Owner authorized Phase 2 on 2026-12-03: secure ADB discovery/validation and provisioning evaluation; typed execution with timeout/cancellation/errors; device states, selection, monitoring and supported metadata; UI integration and setup guidance; automated simulated-response/failure tests and real-device smoke where available. Application inventory, threat detection, permission modification, app removal, Phase 3 and later are excluded.
 - Implementation status: Implemented on the feature branch; real-device acceptance pending. Not merged and not owner-approved.
 - Checks and evidence: 21 ADB adapter tests, 15 frontend tests, Clippy, formatting, workspace check, TypeScript, ESLint, and Vite build passed. Full workspace tests and Tauri debug build were blocked by the Windows memory/pagefile limit; see [TESTING](TESTING.md). No real ADB/device evidence yet.
