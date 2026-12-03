@@ -33,7 +33,7 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 1 record
 
-- Phase / branch / commit: 1 Desktop Application Shell and Design System / `feature/phase-1-shell-design-system` / implementation commit recorded after commit.
+- Phase / branch / commit: 1 Desktop Application Shell and Design System / `feature/phase-1-shell-design-system` / `0c7cbcc`.
 - Authorization (date and scope): Owner authorized Phase 1 on 2026-12-03; Phase 2 is not authorized.
 - Implementation status: Implemented; owner acceptance pending.
 - Checks and evidence: See [TESTING](TESTING.md); keyboard/state tests, local frontend checks, Tauri debug build and native resize smoke passed.

@@ -56,6 +56,8 @@ GitHub Actions run [47023070790](https://github.com/sairwhat/sairtrace/actions/r
 
 ## Phase 1 verification record (2026-12-03)
 
+Implementation commit: `0c7cbcc` on `feature/phase-1-shell-design-system`. Verification host: Windows x64, Node.js 26.13.1, pnpm 12.23.0, Rust/Cargo 1.100.1. In this PowerShell invocation `rustc` and `cargo` were not on `PATH`; the installed rustup toolchain binaries were verified at `%USERPROFILE%\.cargo\bin`. No Rust source changed in this phase.
+
 | Command / check | Result |
 | --- | --- |
 | `pnpm check` | Passed: ESLint, TypeScript, 9 Vitest tests across 2 files, and Vite production build. |

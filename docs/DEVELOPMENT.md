@@ -26,6 +26,6 @@ Do not trigger or wait for GitHub Actions during routine development. The workfl
 
 Remote: https://github.com/sairwhat/sairtrace.git. The repository was bootstrapped with a documentation baseline on `main`; Phase 0 is accepted and merged, and Phase 1 uses a feature branch. Proposed flow: `main` for releases, `develop` for integration if owner approves, and feature branches. Never change remote visibility or branch protections without consent. GitHub Actions is manual-only through `workflow_dispatch`; pushes and pull requests do not trigger it. Keep least-privilege workflow permissions, pinned trusted actions, no secrets in workflows and no real-device mutations in CI.
 
-## Phase 0 constraints
+## Phase boundaries
 
-Phase 0 established the tooling and honest shell. It did not add device access, app inventory, scanning, deletion, SDK binary bundling, updater or production signing. The next phase is governed by the current authorization record in [ROADMAP](ROADMAP.md). Do not select a software license on behalf of the owner.
+Phase 0 established the tooling and honest shell. Phase 1 adds only the desktop presentation shell; it does not add device access, app inventory, scanning or deletion. SDK binary bundling, updater and production signing are also absent. Phase 1 awaits owner acceptance, and Phase 2 authorization is recorded in [ROADMAP](ROADMAP.md). Do not select a software license on behalf of the owner.
