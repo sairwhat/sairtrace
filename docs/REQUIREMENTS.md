@@ -1,0 +1,38 @@
+# Requirements
+
+Priority: M = initial core release must satisfy; S = planned improvement; L = later/optional. Requirements are proposed baseline pending review. Phase gates are in ROADMAP.md. Capability-dependent requirements must show unsupported/unknown states rather than fabricate results.
+
+| ID | Priority | Requirement and acceptance criterion |
+| --- | --- | --- |
+| DEV-01 | M | Detect ADB availability/version and authorized, unauthorized, offline and multiple devices; show actionable connection guidance. |
+| DEV-02 | M | Explicit selection of device/session and Android user; no implicit fallback. Disconnect invalidates pending actions. |
+| DEV-03 | M | USB onboarding explains debugging authorization and how to revoke access; never bypass authorization. |
+| DEV-04 | S | Wireless ADB using explicit pairing/connection only; no network sweep or legacy insecure enablement. |
+| INV-01 | M | List packages visible to ADB for the supported user, including no-launcher and disabled packages where observable; identify partial inventory. |
+| INV-02 | M | Search/filter by label, package ID, install type, launcher state and findings; distinguish missing metadata from blank values. |
+| INV-03 | M | Detail view: package/version, user, system status, enabled state, install source/timestamps and permissions when available; preserve provenance. |
+| APK-01 | M | Read installed APK paths where permitted; inspect base and split metadata, locale, label/icon resources and signer status; never execute APK. |
+| APK-02 | S | Local APK file analysis; SHA-256 and verified signer information; bounded archive parsing. |
+| PER-01 | M | Distinguish declared permissions, actual grants, app ops and enabled special access; unsupported probes are unknown. |
+| DET-01 | M | Deterministic versioned rules yield explanations, evidence and uncertainty; blank icon/name alone never confirms malware. |
+| DET-02 | M | Scan summary includes coverage, failures, rule version and timestamp; cancellation returns partial results with no false clean status. |
+| TRACE-01 | M | User-initiated, bounded session can correlate observable foreground/window/log evidence with an incident marker; report alternatives and limitations. |
+| TRACE-02 | M | Monitor is stopped on disconnect, timeout or user request; no background surveillance or private-content logging by default. |
+| REM-01 | M | Preview exact device/user/package/action and side effects, require fresh explicit consent, protection checks and verification. |
+| REM-02 | M | Force stop, disable, re-enable and uninstall supported eligible third-party packages; unsupported actions blocked. |
+| REM-03 | M | Protected, ambiguous, policy-managed and unknown-protection packages blocked from mutation; no system debloat escape hatch. |
+| REC-01 | M | Record before/after state and uncertainty in local action history; re-enable supported disabled apps; never promise uninstall recovery. |
+| UX-01 | M | Simple/Advanced views share same policy; keyboard navigation, focus, accessible labels, responsive layout and non-color-only status. |
+| UX-02 | M | Progress, cancel, error, empty, partial, offline and reconnect states; no invented scan statistics. |
+| DATA-01 | M | Local storage only by default; clear history/cache; opt-in redacted diagnostic export; no private APK or raw log persistence by default. |
+| NET-01 | L | Optional reputation lookups with explicit consent, disclosed destination and minimal payload; offline remains usable. |
+| REL-01 | M | Installable Windows build with documented prerequisites, tested onboarding and legal tool distribution path. |
+| REL-02 | S | Signed update artifacts and user-controlled updates; no silent installation. |
+
+## Nonfunctional requirements
+
+- No administrative desktop rights for normal use where OS drivers permit; no root on Android.
+- All external processes have timeouts, bounded output, cancellation and cleanup. Large inventories must not block UI. Establish numeric performance budgets in Phase 2 using measured fixtures; no invented benchmarks.
+- Use validated typed IPC, local-only content, least privilege, schema migrations and recoverable database failures. No arbitrary process execution.
+- Deterministic tests use fixtures clearly labeled as synthetic. Compatibility and detection quality are measured, not assumed.
+- Sensitive data never leaves the device/computer without informed opt-in. Proposed default: keep minimal structured history locally until user deletion; retention limits to be reviewed before Phase 9.

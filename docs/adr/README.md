@@ -1,0 +1,13 @@
+# Architecture decision records
+
+Status: Accepted direction = explicitly agreed high-level choice; Proposed = detailed design awaiting review; Superseded = replaced by a later ADR. Owner acceptance of a high-level choice does not automatically authorize implementation details or phases.
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-stack.md) | Rust + Tauri and independent core | Accepted direction |
+| [0002](0002-local-rootless.md) | Local, rootless ADB-first | Accepted direction |
+| [0003](0003-safety-and-evidence.md) | Explainable detection and safe mutation | Accepted direction; detailed policy proposed |
+| [0004](0004-distribution.md) | Windows-first and GitHub Releases | Proposed |
+| [0005](0005-storage.md) | Local SQLite and minimal retention | Proposed |
+
+New ADRs should record context, alternatives, decision, consequences, status and approval reference. Do not silently rewrite accepted decisions; supersede when needed.

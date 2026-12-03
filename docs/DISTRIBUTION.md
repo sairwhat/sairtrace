@@ -1,0 +1,21 @@
+# Distribution and licensing
+
+No backend, cloud database or account required for the core. Proposed Windows-first distribution through GitHub Releases; Linux/macOS packages later after native validation. Tauri packaging candidates: Windows MSI/NSIS, Linux AppImage/deb/rpm where supported, macOS dmg. These are candidate formats, not generated artifacts.
+
+## Android tools
+
+SDK tool licensing and redistribution remain unresolved. Do not commit or bundle downloaded Google SDK binaries or accept terms on behalf of users until distribution review. Initial development can use user-provided officially installed ADB and Build Tools, with clear discovery/version checks and manual official installation guidance. Evaluate distribution alternatives individually, including provenance, license texts, notices and platform-specific dependencies. ADB source license does not automatically authorize redistribution of Google's packaged SDK binaries. Do not use arbitrary mirrors. Document any external Java runtime needs. A public release must provide a lawful, usable acquisition path.
+
+## Release security
+
+Pin dependencies, review advisories and licenses, produce checksums and third-party notices, use controlled release credentials. Windows code signing and macOS signing/notarization may cost money; exact arrangements open. Tauri updater signing is separate from OS installer signing. Optional updater should use trusted HTTPS endpoints, verified signed artifacts, user-controlled checks/install, rollback/recovery planning and no required connectivity. GitHub Releases can host static update metadata; no dedicated server necessary. Do not enable updates before key ownership and release process reviewed. No unsigned auto-update fallback. Protect private signing keys; never commit them.
+
+## Open release gates
+
+- Product license/business model and repository visibility; no license selected in this bundle.
+- Name/trademark clearance and visual identity.
+- Host/Android support matrix and lawful SDK distribution path.
+- Signing ownership, build provenance, support/reporting channel, privacy notice, retention and updater policy.
+- Maintainer-approved release workflow and clean-machine installation test.
+
+A zero recurring server cost is a design aim, not a guarantee of zero distribution costs. Hosting limits and signing costs must be verified when publishing.

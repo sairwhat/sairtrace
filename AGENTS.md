@@ -1,0 +1,28 @@
+# SairTrace — agent instructions
+
+Apply these rules to all work in this repository. Read README.md, docs/PRODUCT.md, docs/REQUIREMENTS.md, docs/ARCHITECTURE.md, docs/ROADMAP.md and the relevant module specifications/ADRs before changing code. Existing repository changes and explicit owner instructions take precedence over proposed defaults; report conflicts rather than silently resolving them.
+
+## Execution protocol
+
+1. Inspect repository status, current branch, remotes, existing files, documented approvals and environment. Preserve unrelated changes. Do not overwrite existing work or assume this is an empty repository.
+2. Identify the explicitly authorized phase and its acceptance criteria. Report plan, dependencies, risks and any relevant discrepancies. If authorization is absent, stop at planning. Approval of a technology or documentation draft is not approval of a development phase.
+3. Implement only the authorized phase. Prefer small, testable changes; keep the Rust core independent of Tauri. Do not add dependencies without a concrete need and license review. Record material choices in ADRs; proposed decisions remain proposed until approved.
+4. Run relevant checks; report exact commands, results, unrun tests and environment limitations. Never present fixtures as real scans or claim device compatibility without evidence. Do not hide failures or weaken tests to pass.
+5. Update documentation, roadmap, compatibility and changelog/evidence as applicable. Keep approval status distinct from implementation status.
+6. Manage branches, commits and pushes within authorized scope; use a feature branch, no force pushes, destructive resets, secret commits or direct protected-branch changes. Do not merge or release without explicit approval. If authentication or permissions prevent a push, report it rather than requesting credentials in chat.
+7. Stop after reporting the phase. Wait for the owner's approval before merging or starting the next phase; approval must be recorded with scope and date.
+
+## Security invariants
+
+- Operate only on devices explicitly authorized by their owner/operator. No root, bootloader unlocking, device-policy bypass or privilege escalation.
+- Never provide arbitrary shell, ADB arguments, executable paths or filesystem access through frontend IPC. Use typed commands and backend validation. Host argument arrays alone do not eliminate remote-shell injection; validate every device-side argument against a narrow grammar.
+- All device operations explicitly target a selected serial and, when relevant, a supported Android user. Never default to another device after disconnect. Device selection and confirmation expire on connection/session change.
+- Treat APKs, app labels/icons, device output, logs, reputation responses and local persisted data as untrusted. Bound bytes, time, memory and concurrency. No APK code execution.
+- Read-only discovery is separate from mutation. No automatic removal, blanket debloating or risk-based action without explicit consent. Protect system and policy-critical packages; unknown protection state blocks mutations. No bypass or raw-command escape hatch in Advanced Mode.
+- Fail closed for unsafe operations; distinguish unavailable, partial, stale and confirmed findings. Verify actual device state after changes, including uncertain outcomes. Never automatically retry a destructive command.
+- No network uploads, telemetry, accounts or cloud dependency for core functionality. No secret or raw log collection by default. Never commit SDK binaries, APKs from user devices, device identifiers, signing keys or private diagnostic data.
+- Use only authorized test devices or emulators with disposable fixtures for mutations. Never run destructive tests on a personal phone by default.
+
+## Completion report
+
+Provide phase and commit/branch, implemented changes, tests run and outcomes, real-device evidence (redacted), known limitations, deviations/ADRs, outstanding decisions and whether push succeeded. End with an explicit approval request for that phase. Do not represent implementation as owner-approved until it is.
