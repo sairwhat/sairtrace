@@ -94,7 +94,7 @@ After the failed Tauri build, a later TypeScript check hit Node/V8 allocation fa
 
 ## Phase 2 follow-up verification (2026-12-04, Asia/Singapore)
 
-Branch: `feature/phase-2-adb-device-management`, starting from `398aaca`. Verification used the owner-authorized Samsung Galaxy A71 (SM-A715F; product `a71nsxx`; codename `a71`; Android 13/API 33). The device serial and ephemeral ADB transport IDs are intentionally omitted from this record and command output.
+Branch: `feature/phase-2-adb-device-management`. The first live-device checks were performed from `398aaca` and recorded in `33b0a4c`; the runtime measurements below used the same source after that documentation commit. Verification used the owner-authorized Samsung Galaxy A71 (SM-A715F; product `a71nsxx`; codename `a71`; Android 13/API 33). The device serial and ephemeral ADB transport IDs are intentionally omitted from this record and command output.
 
 | Command / check | Result |
 | --- | --- |
@@ -103,13 +103,28 @@ Branch: `feature/phase-2-adb-device-management`, starting from `398aaca`. Verifi
 | Fixed-property reads pinned to selected serial and current transport | Passed: manufacturer `samsung`, model `SM-A715F`, Android release `13`, API level `33`. Only the four documented `ro.*` properties were read. |
 | Physical USB disconnect/reconnect | Passed at the ADB discovery layer: while unplugged, zero device transports were listed; after reconnect, the same authorized device returned under a new transport session. Serial and transport IDs were not retained. |
 | Tauri desktop device panel | Passed: launched the actual Windows app with process-scoped `ANDROID_SDK_ROOT=C:\Android`; it discovered ADB 37.0.3-16887417, showed the ready device with a masked identity hint, required explicit owner authorization and selection, and displayed the four expected metadata fields. No device mutations or arbitrary shell command was invoked. |
-| Selected-device UI disconnect monitor | Passed: with the device selected, physical unplug produced zero ADB transports; after one six-second polling interval, SairTrace removed the Selected and Read metadata controls and showed “No devices are connected.” App recovery after reconnect is pending. Automated adapter tests also verify disconnect/session invalidation without fallback. |
+| Selected-device UI disconnect monitor and recovery | Passed: with the device selected, physical unplug produced zero ADB transports; after one six-second polling interval, SairTrace cleared selection and metadata and showed its no-devices status message. On reconnect, the still-running app rediscovered the ready device automatically, with authorization off and no Selected or Read metadata control. The transport session changed; the previous selection did not return. Automated adapter tests also verify disconnect/session invalidation without fallback. |
 | `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_BUILD_JOBS=1`; `cargo test --workspace --locked --jobs 1 -- --test-threads=1` | Passed: 21 ADB adapter tests and 1 Tauri host test; 22 passed, 0 failed. Core and doc-test targets also completed (0 tests). Includes simulated response parsing, explicit targeting, session invalidation, cancellation, timeout, bounded output and structured failures. |
 | `ANDROID_SDK_ROOT=C:\Android`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_BUILD_JOBS=1`; `pnpm.cmd tauri build --debug --no-bundle` | Passed: Vite production bundle and native Windows debug executable `target/debug/sairtrace-tauri.exe` built. Cargo reported a successful dev-profile build. |
 
 Memory investigation: the host had about 5.2 GiB free physical memory during inspection; the configured pagefile was `C:\pagefile.sys` with 16 MiB initial and 4096 MiB maximum. The earlier test-harness and Tauri metadata failures were avoided for the requested workspace tests and debug build by using one Cargo job and disabling debug symbols for those commands. No system pagefile setting was changed. Release-profile builds and installer packaging remain deferred; the Phase 0 release-profile memory limitation remains open.
 
-The previously passing formatting, Clippy, ESLint, TypeScript and 15 frontend tests were not repeated because the relevant source and lockfiles did not change. The native build reran Vite successfully. No GitHub Actions workflow was triggered or awaited. Phase 2 remains unmerged and owner acceptance is pending; app recovery after reconnect and a measured performance baseline remain outstanding.
+The previously passing formatting, Clippy, ESLint, TypeScript and 15 frontend tests were not repeated because the relevant source and lockfiles did not change. The native build reran Vite successfully. No GitHub Actions workflow was triggered or awaited. Phase 2 remains unmerged and owner acceptance is pending. The host-specific performance measurements below are a diagnostic baseline, not a compatibility or release claim.
+
+## Phase 2 runtime and resource baseline (2026-12-04)
+
+Host: Windows x64, debug Tauri executable, Platform-Tools 37.0.3-16887417, process-scoped `ANDROID_SDK_ROOT=C:\Android`, one authorized USB device (Samsung Galaxy A71, Android 13/API 33). Device serial and transport IDs were omitted. Values are local observations, not targets or guarantees.
+
+| Measurement | Method | Samples and result |
+| --- | --- | --- |
+| Startup to native window | Stopwatch from launching the stopped app process to a visible `SairTrace` window. Three sequential launches; the app process was stopped between samples. | 412, 170.4, 130.3 ms; median **170.4 ms**. |
+| Startup to rendered Overview | Same launch boundary; end when the accessibility tree exposed the Overview heading. OS and WebView2 caches remained warm. | 975.3, 910.5, 906.9 ms; median **910.5 ms**. |
+| Device discovery | Five in-app Refresh devices actions; elapsed from UI invoke to the app returning to its ready device state. Process tracing observed 10 ADB child starts during the five samples (two per refresh). | 180.4, 212.1, 143.1, 213.5, 137.2 ms; median **180.4 ms**, range **137.2–213.5 ms**. |
+| Metadata retrieval | Three in-app Read metadata actions. Authorization was re-confirmed and the device reselected for each sample. Timer stopped when all four metadata values were visible and the action was idle. | 606.1, 603.2, 543.7 ms; median **603.2 ms**, range **543.7–606.1 ms**. |
+| Idle memory | App left on Overview with no selection. Sampled the Tauri process plus its WebView2 descendants about once per second; short-lived ADB clients excluded. | 55 samples over 60 seconds. Working set: median **396.4 MiB**, p95 **397.3 MiB**, range **395.1–397.5 MiB**. Private bytes: median **206.2 MiB**, p95 **207.1 MiB**, range **204.8–207.2 MiB**. |
+| Automatic polling | WMI process start/stop trace filtered to `adb.exe` children of the SairTrace process during the same 60-second idle window. | **24** ADB starts and exits, grouped into **12** refreshes; median interval **5,024.3 ms**. Each refresh launches `adb version` and `adb devices -l`. The 180.4 ms manual refresh median is about **3.6%** of a five-second interval, a wall-time proxy for the asynchronous refresh work, not a CPU or battery measurement. |
+
+Windows process-event timestamps were adequate for counting launches and poll cadence but inconsistent at sub-second resolution, so no ADB child lifetime or CPU-cost figure is claimed. The baseline reflects one development host and one device; it is not a supported performance target. No build or automated test was repeated for this measurement-only update.
 
 ## Gate report
 

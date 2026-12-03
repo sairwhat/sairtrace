@@ -22,6 +22,20 @@ The ADB adapter requires an owner-managed Android SDK Platform-Tools installatio
 
 Use local incremental verification as the routine path. Keep the existing dependency installation and Cargo target cache. Run `pnpm install --frozen-lockfile` only for a fresh environment or after dependency/lockfile changes. Run `pnpm check` for frontend changes; it covers lint, typecheck, tests and Vite build. When Rust files change, run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings`, and `cargo test --workspace --locked --jobs 1`. Use `cargo check --workspace --locked --jobs 1` or a full `pnpm tauri build --debug --no-bundle` when Rust/native integration changes or phase acceptance requires a desktop build. Avoid repeating unaffected checks.
 
+### Recommended low-memory Cargo configuration
+
+On memory-constrained Windows hosts, use one Cargo job and disable debug symbols for the test and development profiles in the current shell before running relevant checks. This configuration passed the Phase 2 workspace tests and native Tauri debug build after earlier pagefile-related failures:
+
+```powershell
+$env:CARGO_BUILD_JOBS = '1'
+$env:CARGO_PROFILE_TEST_DEBUG = '0'
+$env:CARGO_PROFILE_DEV_DEBUG = '0'
+cargo test --workspace --locked --jobs 1 -- --test-threads=1
+pnpm.cmd tauri build --debug --no-bundle
+```
+
+These overrides are process-scoped; they do not alter `Cargo.toml`, release settings, or Windows pagefile configuration. Keep the existing incremental target cache and installed dependencies. Do not clean or reinstall as a memory workaround. The single-job build may take longer, and release-profile memory remains a separate distribution limitation.
+
 Phase 1 adds test-only `@testing-library/react`, `@testing-library/dom`, `@testing-library/user-event` and `jsdom` dependencies, pinned exactly in `package.json` and `pnpm-lock.yaml`; the application runtime dependency set is unchanged. They support DOM-level keyboard and state tests, not device simulation.
 
 Phase 2 adds `@tauri-apps/api` 2.13.0 for the typed IPC bridge (Apache-2.0 OR MIT per package metadata); the Rust adapter uses the standard library and the local core only. No ADB binary or new Rust process/runtime dependency was added.
