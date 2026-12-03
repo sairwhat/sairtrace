@@ -1,13 +1,13 @@
 # Roadmap
 
-Phase 0 was explicitly approved and merged on 2026-12-03. Phase 1 (Desktop Application Shell and Design System) was owner-approved and manually accepted on 2026-12-03, then merged to `main` as `c2279fe`. Phase 2 (ADB Integration and Device Management) is authorized on 2026-12-03. Phase 3 and later remain **not authorized**. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
+Phase 0 was explicitly approved and merged on 2026-12-03. Phase 1 (Desktop Application Shell and Design System) was owner-approved and manually accepted on 2026-12-03, then merged to `main` as `c2279fe`. Phase 2 (ADB Integration and Device Management) was owner-approved and merge authorized on 2026-12-04. Phase 3 (Application Inventory and Inspection) is authorized on 2026-12-04; Phase 4 and later remain **not authorized**. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
 
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
 | 0 Foundation | **Owner-approved and merged.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks, native debug build, and Windows CI passed; no device mutation or scanner; unresolved decisions recorded |
 | 1 Shell/UI | **Owner-approved, manually accepted and merged** (`c2279fe`). Navigation, design tokens, Simple/Advanced shells, state components | Local keyboard/state tests and native window resize check passed; no device fixtures or fake live results |
-| 2 ADB | **Authorized; one real-device read-only smoke verified on the feature branch; owner review pending.** Secure Platform-Tools discovery, typed execution, explicit serial + transport-session selection, connection monitoring and supported metadata | Simulated authorization/multiple/offline/disconnect/session-change/timeout/cancellation tests; real USB read-only smoke; in-app selected-session disconnect invalidation; reconnect recovery; compatibility plan and measured performance baseline |
-| 3 Inventory | Per-user package listing, filtering, details, protection signals | Fixture + device comparisons; disabled/no-launcher/partial coverage; profile limitations visible |
+| 2 ADB | **Owner-approved; merge authorized on 2026-12-04.** Secure Platform-Tools discovery, typed execution, explicit serial + transport-session selection, connection monitoring and supported metadata | Simulated authorization/multiple/offline/disconnect/session-change/timeout/cancellation tests; real USB read-only smoke; in-app selected-session disconnect invalidation; reconnect recovery; compatibility plan and measured performance baseline |
+| 3 Inventory | **Authorized on 2026-12-04; implementation in progress.** Per-user read-only package inventory, filtering, details, launcher visibility and explicit evidence gaps | Fixture + device comparisons; disabled/no-launcher/partial coverage; profile limitations visible; stale inventory rejected across session changes |
 | 4 APK metadata | Base/splits, labels/icons/locales, signer/hash inspection | Benign fixtures with blank/normal/adaptive resources; malformed/oversized inputs safely rejected; tool license plan |
 | 5 Permissions | Declared/granted/special access probes | Known fixture grants and denial/unsupported states verified; no permission mutation |
 | 6 Detection | Versioned rules and evidence UI | Deterministic results, benign controls, missing-data handling, no auto-remediation |
@@ -44,9 +44,19 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 - Phase / branch / commit: 2 ADB Integration and Device Management / `feature/phase-2-adb-device-management` / implementation `091b2d8`.
 - Authorization (date and scope): Owner authorized Phase 2 on 2026-12-03: secure ADB discovery/validation and provisioning evaluation; typed execution with timeout/cancellation/errors; device states, selection, monitoring and supported metadata; UI integration and setup guidance; automated simulated-response/failure tests and real-device smoke where available. Application inventory, threat detection, permission modification, app removal, Phase 3 and later are excluded.
-- Implementation status: Implemented on the feature branch; one real-device read-only smoke completed. Not merged and not owner-approved.
+- Implementation status: Implemented and verified on the feature branch; one real-device read-only smoke and runtime baseline completed. Owner-approved; merge authorized on 2026-12-04.
 - Checks and evidence: 22 workspace tests passed with one build job and test debug symbols disabled. The native Tauri debug build passed with one build job and dev debug symbols disabled. The running app rediscovered the reconnected phone and did not restore the old selection; the measured startup, discovery, metadata, idle memory and polling results are in [TESTING](TESTING.md). Earlier formatting, Clippy and frontend checks remain recorded there.
 - Limitations / unresolved decisions: Only Samsung Galaxy A71 on Android 13/API 33 was exercised; the runtime baseline is from one development host and is not a performance target. Platform-Tools output without a stable `transport_id` is listed but cannot be selected. SairTrace does not cryptographically authenticate ADB; the host signature was checked manually. No ADB binary will be bundled or downloaded by the app; distribution remains subject to legal review.
+- Non-blocking technical debt: avoid repeating ADB executable validation every polling interval; investigate event-driven discovery with `adb track-devices`; measure desktop memory with release builds when appropriate to the distribution phase.
+- Owner acceptance (date and scope): Approved 2026-12-04; Phase 2 implementation accepted and merge to `main` authorized.
+
+## Phase 3 record
+
+- Phase / branch / commit: 3 Application Inventory and Inspection / `feature/phase-3-application-inventory` / implementation pending.
+- Authorization (date and scope): Owner authorized Phase 3 on 2026-12-04 for typed, read-only, per-user application inventory in the independent Rust core, bounded/cancellable collection, explicit unknown and partial states, launcher visibility, inventory UI, automated tests and read-only verification on the authorized Galaxy A71 running Android 13. APK extraction, icons/labels, threat scoring, permission changes, disabling and removal are excluded. Phase 4 is not authorized.
+- Implementation status: In progress; not owner-approved and must not be merged.
+- Checks and evidence: Pending implementation.
+- Limitations / unresolved decisions: Pending implementation and device evidence.
 - Owner acceptance (date and scope): Pending.
 
 ## Phase record template

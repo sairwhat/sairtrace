@@ -1,6 +1,6 @@
 # ADR 0009: User-managed ADB and session-bound device selection
 
-- Status: Proposed implementation detail; Phase 2 authorized 2026-12-03. Owner review/acceptance pending.
+- Status: Implemented and owner-approved for Phase 2 on 2026-12-04.
 - Date: 2026-12-04
 
 ## Context
@@ -30,4 +30,4 @@ The UI exposes only a masked serial suffix for multiple-device disambiguation; t
 
 ## Approval reference
 
-The owner authorized Phase 2 scope on 2026-12-03, including ADB provisioning evaluation, secure discovery/validation, typed execution, explicit device targeting, and documentation. This ADR records implementation choices for review; phase implementation is not owner-accepted until the owner explicitly approves it.
+The owner authorized Phase 2 scope on 2026-12-03, including ADB provisioning evaluation, secure discovery/validation, typed execution, explicit device targeting, and documentation. The owner approved the Phase 2 implementation and authorized its merge on 2026-12-04. This approval does not authorize Phase 3 or later phases.

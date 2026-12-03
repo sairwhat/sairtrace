@@ -109,7 +109,7 @@ Branch: `feature/phase-2-adb-device-management`. The first live-device checks we
 
 Memory investigation: the host had about 5.2 GiB free physical memory during inspection; the configured pagefile was `C:\pagefile.sys` with 16 MiB initial and 4096 MiB maximum. The earlier test-harness and Tauri metadata failures were avoided for the requested workspace tests and debug build by using one Cargo job and disabling debug symbols for those commands. No system pagefile setting was changed. Release-profile builds and installer packaging remain deferred; the Phase 0 release-profile memory limitation remains open.
 
-The previously passing formatting, Clippy, ESLint, TypeScript and 15 frontend tests were not repeated because the relevant source and lockfiles did not change. The native build reran Vite successfully. No GitHub Actions workflow was triggered or awaited. Phase 2 remains unmerged and owner acceptance is pending. The host-specific performance measurements below are a diagnostic baseline, not a compatibility or release claim.
+The previously passing formatting, Clippy, ESLint, TypeScript and 15 frontend tests were not repeated because the relevant source and lockfiles did not change. The native build reran Vite successfully. No GitHub Actions workflow was triggered or awaited. At the time of this follow-up, Phase 2 awaited owner acceptance. The host-specific performance measurements below are a diagnostic baseline, not a compatibility or release claim.
 
 ## Phase 2 runtime and resource baseline (2026-12-04)
 
@@ -125,6 +125,18 @@ Host: Windows x64, debug Tauri executable, Platform-Tools 37.0.3-16887417, proce
 | Automatic polling | WMI process start/stop trace filtered to `adb.exe` children of the SairTrace process during the same 60-second idle window. | **24** ADB starts and exits, grouped into **12** refreshes; median interval **5,024.3 ms**. Each refresh launches `adb version` and `adb devices -l`. The 180.4 ms manual refresh median is about **3.6%** of a five-second interval, a wall-time proxy for the asynchronous refresh work, not a CPU or battery measurement. |
 
 Windows process-event timestamps were adequate for counting launches and poll cadence but inconsistent at sub-second resolution, so no ADB child lifetime or CPU-cost figure is claimed. The baseline reflects one development host and one device; it is not a supported performance target. No build or automated test was repeated for this measurement-only update.
+
+## Phase 2 approval and follow-up debt (2026-12-04)
+
+The owner approved the Phase 2 implementation and authorized merging it to `main` on 2026-12-04. The approval covers ADB provisioning evaluation, secure typed execution, device discovery/selection/monitoring, supported metadata, the documented simulated tests, the read-only Galaxy A71 smoke and the local debug build. It does not authorize application inventory or mutation capabilities. Phase 3 was separately authorized on 2026-12-04.
+
+Non-blocking technical debt recorded at approval:
+
+- Avoid repeating ADB executable validation on each polling interval.
+- Investigate event-driven device discovery using `adb track-devices`.
+- Investigate desktop memory consumption using release-build measurements when appropriate to the distribution work.
+
+These items do not change the Phase 2 test results above. Release-profile builds remain deferred under the local-first verification policy.
 
 ## Gate report
 
