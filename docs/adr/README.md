@@ -9,5 +9,7 @@ Status: Accepted direction = explicitly agreed high-level choice; Proposed = det
 | [0003](0003-safety-and-evidence.md) | Explainable detection and safe mutation | Accepted direction; detailed policy proposed |
 | [0004](0004-distribution.md) | Windows-first and GitHub Releases | Proposed |
 | [0005](0005-storage.md) | Local SQLite and minimal retention | Proposed |
+| [0006](0006-phase-zero-build-identity.md) | Temporary build identifier and Windows icon | Proposed implementation defaults; owner review pending |
+| [0007](0007-phase-zero-toolchain.md) | Pinned Phase 0 toolchain and dependency baseline | Proposed implementation baseline; owner review pending |
 
 New ADRs should record context, alternatives, decision, consequences, status and approval reference. Do not silently rewrite accepted decisions; supersede when needed.

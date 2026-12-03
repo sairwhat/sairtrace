@@ -6,13 +6,21 @@ Primary IDE: JetBrains RustRover. Proposed first target: Windows. Required tooli
 
 Inspect before installing: `git status --short --branch`, `git remote -v`, `rustup show`, `rustc --version`, `cargo --version`, `node --version`, `pnpm --version`. Later: `adb version`, tool paths and versions. Do not silently change global PATH, install system packages or accept licenses for the owner. Pin versions/lockfiles after compatibility checks; do not assume latest versions are compatible. Open repository root in RustRover and configure toolchain and frontend Node interpreter.
 
+### Phase 0 environment record (2026-12-03)
+
+Verified on Windows x64: Rustup 1.29.3; Rust/Cargo 1.100.1 on stable `x86_64-pc-windows-msvc`; rustfmt and Clippy installed; MSVC 19.52.37029 with Windows SDK 10.0.26100.0; Node.js 26.13.1; pnpm 12.23.0; WebView2 Runtime 159.0.4402.36. Native Rust compilation, linking and executable startup were verified. ADB and GitHub CLI were absent; neither is needed by Phase 0. GitHub TCP 443 connectivity was verified.
+
+The GitHub repository had no refs: `git ls-remote --heads --tags https://github.com/sairwhat/sairtrace.git` exited 0 with no output, and the GitHub API reported an empty repository. GitHub advertised SHA-256 object format. The first local SHA-1 bootstrap could not push; its metadata was preserved outside the worktree, then the worktree was initialized with SHA-256 and the documentation baseline was pushed to `main`. Work continues on `feature/phase-0-foundation`; no `develop` branch was created because the documented flow makes it conditional on owner approval.
+
+Exact dependency versions are pinned in `package.json`, `pnpm-lock.yaml`, `Cargo.lock` and `rust-toolchain.toml`. License metadata was reviewed for 152 frontend packages (none missing) and 405 registry Cargo packages (all have license expressions); the two local crates have `publish = false`. This is metadata review, not legal clearance or a project license selection. See [DISTRIBUTION](DISTRIBUTION.md).
+
 ## Planned commands
 
-After Phase 0 creates scripts, expected checks are `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `pnpm install --frozen-lockfile` (after lockfile exists), `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm tauri dev` and `pnpm tauri build`. These are intended script contracts, not verified working commands. Document actual commands and platform limitations after scaffolding.
+Phase 0 checks use `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings`, `cargo test --workspace --locked --jobs 1`, `pnpm install --frozen-lockfile` and `pnpm check` (lint, typecheck, frontend test and Vite build). `cargo check --workspace --locked --jobs 1` and `pnpm tauri build --debug --no-bundle` verify the native host. A release-profile no-bundle Tauri build was attempted and failed during Windows dependency optimization due to host memory exhaustion; CI therefore uses the verified debug build for this phase. Exact results are in [TESTING](TESTING.md). `pnpm tauri dev` and production packaging were not run.
 
 ## Git and CI
 
-Remote: https://github.com/sairwhat/sairtrace.git. Inspect actual branches before proposing changes. Proposed flow: `main` for releases, `develop` for integration if owner approves, `feature/phase-0-foundation` etc. Codex creates feature branches, commits and pushes authorized work; no merge or release until approval. Never change remote visibility or branch protections without consent. If repository is empty, bootstrap branch strategy explicitly during Phase 0. CI checks formatting/lint/typecheck/tests/build; later native OS matrix and signed releases in protected workflows. Use least-privilege workflow tokens, pinned trusted actions, no secrets in PR builds and no real-device mutations in public CI.
+Remote: https://github.com/sairwhat/sairtrace.git. The empty repository was bootstrapped with a documentation baseline on `main`; Phase 0 work is on `feature/phase-0-foundation`. Proposed flow: `main` for releases, `develop` for integration if owner approves, and feature branches. No merge or release is authorized. Never change remote visibility or branch protections without consent. CI checks formatting/lint/typecheck/tests/build. Later native OS matrix and signed releases belong in protected workflows. Use least-privilege workflow tokens, pinned trusted actions, no secrets in PR builds and no real-device mutations in public CI.
 
 ## Phase 0 constraints
 

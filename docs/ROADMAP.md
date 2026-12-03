@@ -1,10 +1,10 @@
 # Roadmap
 
-Baseline: all phases **not started / not authorized** in this bundle. Phase 0 is the proposed next phase. Owner approval is required before phase work, merge and next phase. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
+Phase 0 implementation is complete on `feature/phase-0-foundation` and awaits owner acceptance. Phase 1 and later phases remain **not authorized**. Owner approval is required before merge or next phase. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
 
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
-| 0 Foundation | Repo/environment audit, workspace, minimal Tauri build, docs, CI | Build/test/lint smoke checks; no device mutation or scanner; unresolved decisions recorded |
+| 0 Foundation | **Implemented; owner acceptance pending.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks and native debug build passed; CI result recorded after push; no device mutation or scanner; unresolved decisions recorded |
 | 1 Shell/UI | Navigation, design tokens, Simple/Advanced shells, state components | Keyboard/resizing checks; clearly labeled fixtures only; no fake live results |
 | 2 ADB | Tool discovery, explicit USB device/session selection, capabilities, safe runner | Multiple/unauthorized/offline/disconnect tests; real USB read-only smoke test; compatibility plan and measured performance baselines |
 | 3 Inventory | Per-user package listing, filtering, details, protection signals | Fixture + device comparisons; disabled/no-launcher/partial coverage; profile limitations visible |
@@ -21,6 +21,15 @@ Baseline: all phases **not started / not authorized** in this bundle. Phase 0 is
 | 14 Release | Docs, support, security reporting, release artifacts | Owner approves release, license/signing/distribution gates resolved, checksums and release notes |
 
 Linux/macOS and wireless support are later work unless explicitly scheduled and validated. Release blocking requirements in REQUIREMENTS.md cannot be skipped by declaring a phase complete. If real-device access is unavailable, report blocker; do not substitute emulators for OEM compatibility claims.
+
+## Phase 0 record
+
+- Phase / branch / commit: 0 Foundation / `feature/phase-0-foundation` / implementation and evidence commits recorded in Git history.
+- Authorization (date and scope): Owner authorized Phase 0 on 2026-12-03, including environment/repository preflight, foundation implementation, checks, documentation, commit and push; no Phase 1 or merge.
+- Implementation status: Implemented; owner acceptance pending.
+- Checks and evidence: See [TESTING](TESTING.md); GitHub Actions result to be recorded after the feature branch is pushed.
+- Limitations / unresolved decisions: No ADB/device capabilities; Windows release-profile build exceeds available memory; project license, production identity/icon, target minimum OS, distribution and signing remain open.
+- Owner acceptance (date and scope): Pending.
 
 ## Phase record template
 

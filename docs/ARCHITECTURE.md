@@ -2,6 +2,8 @@
 
 ## Proposed workspace
 
+Phase 0 currently creates only the root workspace, `sairtrace-core`, the thin `src-tauri` host, and the React UI. The core crate is platform-independent and forbids unsafe Rust. There are no device adapters, service implementations, registered Tauri commands, scanning or mutation features; the window has no Tauri API permissions. The remaining crates below are created only in their authorized phases.
+
 ```text
 sairtrace/
   Cargo.toml                 # Rust workspace

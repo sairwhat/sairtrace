@@ -1,6 +1,6 @@
 # ADR 0001 — Desktop stack and independent core
 
-Status: Accepted direction (owner agreed to proposed stack); exact versions and boundaries pending implementation review.
+Status: Accepted direction (owner agreed to proposed stack); Phase 0 framework/tool versions are recorded in ADR 0007. Later service and adapter versions remain undecided.
 
 Context: Need a native desktop engine, cross-platform UI, process management and security boundaries. Alternatives considered: Qt/C++, Avalonia/.NET, Electron, Flutter and Wails.
 
