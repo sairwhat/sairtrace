@@ -68,9 +68,9 @@ Implementation commit: `0c7cbcc` on `feature/phase-1-shell-design-system`. Verif
 
 The tests cover keyboard tab/Enter navigation, active-page state, mode switching, state announcements, no invented results, and explicit trace/history limitations in JSDOM. Native resizing exercised a compact and expanded window size; visual screenshot review and screen-reader testing were not performed by the implementation agent. The owner completed manual UI acceptance and approved Phase 1 on 2026-12-03. No remote CI was triggered or awaited under the manual-only workflow policy. No Rust code changed in Phase 1, so Rust checks were not repeated. The release-profile build was not rerun; its Phase 0 memory limitation remains documented. No ADB, emulator or real device was used in Phase 1.
 
-## Phase 2 verification record (2026-12-03 to 2026-12-04, Asia/Singapore)
+## Initial Phase 2 verification record (before live device access)
 
-Implementation commit: `091b2d8` on `feature/phase-2-adb-device-management`. Host: Windows x64, Rust/Cargo 1.100.1 stable MSVC, Node.js 26.13.1, pnpm 12.23.0. ADB is not installed; `ANDROID_SDK_ROOT` and `ANDROID_HOME` are unset. No emulator or Android device is connected. All ADB response tests below use synthetic fixtures and do not claim device compatibility.
+Implementation commit: `091b2d8` on `feature/phase-2-adb-device-management`. Host: Windows x64, Rust/Cargo 1.100.1 stable MSVC, Node.js 26.13.1, pnpm 12.23.0. At the time of this initial pass, ADB and SDK environment variables were unavailable and no Android device was connected. All adapter response tests in this initial record use synthetic fixtures. The pending device/build results below were superseded by the follow-up record.
 
 | Command / check | Result |
 | --- | --- |
@@ -88,9 +88,28 @@ Implementation commit: `091b2d8` on `feature/phase-2-adb-device-management`. Hos
 | Real authorized USB smoke | Pending owner-provided device. Do not substitute simulated output for this acceptance item. |
 | Performance/compatibility baseline | Pending real ADB and device access; none was fabricated. |
 
-No release-profile build or installer packaging was run. No GitHub Actions workflow was triggered or awaited. The Phase 0 release-profile memory limitation remains open. Phase 2 is still unmerged and pending real-device verification and owner acceptance.
+At the time of this initial pass, no release-profile build or installer packaging was run. No GitHub Actions workflow was triggered or awaited. The Phase 0 release-profile memory limitation remains open. Phase 2 remained unmerged and pending real-device verification and owner acceptance.
 
-After the failed Tauri build, a later TypeScript check hit Node/V8 allocation failure and a Vitest worker could not start (`3221226505`). Those were resource failures before checks executed; the earlier direct TypeScript and 15-test runs passed. A post-build Cargo check also could not load the local target metadata. No clean build or dependency reinstall was attempted because the configured paging resources are insufficient.
+After the failed Tauri build, a later TypeScript check hit Node/V8 allocation failure and a Vitest worker could not start (`3221226505`). Those were resource failures before checks executed; the earlier direct TypeScript and 15-test runs passed. A post-build Cargo check also could not load the local target metadata. No clean build or dependency reinstall was attempted during that initial pass.
+
+## Phase 2 follow-up verification (2026-12-04, Asia/Singapore)
+
+Branch: `feature/phase-2-adb-device-management`, starting from `398aaca`. Verification used the owner-authorized Samsung Galaxy A71 (SM-A715F; product `a71nsxx`; codename `a71`; Android 13/API 33). The device serial and ephemeral ADB transport IDs are intentionally omitted from this record and command output.
+
+| Command / check | Result |
+| --- | --- |
+| `C:\Android\platform-tools\adb.exe version` | Passed: Android Debug Bridge 1.0.41, Platform-Tools version 37.0.3-16887417. Windows Authenticode reported a valid signature from Google LLC. This was a manual host check; SairTrace itself does not authenticate the ADB signature. |
+| `adb devices -l` with serial redaction | Passed: one authorized USB device, product `a71nsxx`, model `SM_A715F`, codename `a71`. |
+| Fixed-property reads pinned to selected serial and current transport | Passed: manufacturer `samsung`, model `SM-A715F`, Android release `13`, API level `33`. Only the four documented `ro.*` properties were read. |
+| Physical USB disconnect/reconnect | Passed at the ADB discovery layer: while unplugged, zero device transports were listed; after reconnect, the same authorized device returned under a new transport session. Serial and transport IDs were not retained. |
+| Tauri desktop device panel | Passed: launched the actual Windows app with process-scoped `ANDROID_SDK_ROOT=C:\Android`; it discovered ADB 37.0.3-16887417, showed the ready device with a masked identity hint, required explicit owner authorization and selection, and displayed the four expected metadata fields. No device mutations or arbitrary shell command was invoked. |
+| Selected-device UI disconnect monitor | Passed: with the device selected, physical unplug produced zero ADB transports; after one six-second polling interval, SairTrace removed the Selected and Read metadata controls and showed “No devices are connected.” App recovery after reconnect is pending. Automated adapter tests also verify disconnect/session invalidation without fallback. |
+| `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_BUILD_JOBS=1`; `cargo test --workspace --locked --jobs 1 -- --test-threads=1` | Passed: 21 ADB adapter tests and 1 Tauri host test; 22 passed, 0 failed. Core and doc-test targets also completed (0 tests). Includes simulated response parsing, explicit targeting, session invalidation, cancellation, timeout, bounded output and structured failures. |
+| `ANDROID_SDK_ROOT=C:\Android`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_BUILD_JOBS=1`; `pnpm.cmd tauri build --debug --no-bundle` | Passed: Vite production bundle and native Windows debug executable `target/debug/sairtrace-tauri.exe` built. Cargo reported a successful dev-profile build. |
+
+Memory investigation: the host had about 5.2 GiB free physical memory during inspection; the configured pagefile was `C:\pagefile.sys` with 16 MiB initial and 4096 MiB maximum. The earlier test-harness and Tauri metadata failures were avoided for the requested workspace tests and debug build by using one Cargo job and disabling debug symbols for those commands. No system pagefile setting was changed. Release-profile builds and installer packaging remain deferred; the Phase 0 release-profile memory limitation remains open.
+
+The previously passing formatting, Clippy, ESLint, TypeScript and 15 frontend tests were not repeated because the relevant source and lockfiles did not change. The native build reran Vite successfully. No GitHub Actions workflow was triggered or awaited. Phase 2 remains unmerged and owner acceptance is pending; app recovery after reconnect and a measured performance baseline remain outstanding.
 
 ## Gate report
 

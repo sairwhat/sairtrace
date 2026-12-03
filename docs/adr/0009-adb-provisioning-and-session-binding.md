@@ -26,7 +26,7 @@ The React bridge uses the pinned `@tauri-apps/api` package (2.13.0, Apache-2.0 O
 
 Users install Platform-Tools themselves using Android Studio SDK Manager or Android Developers downloads, then set `ANDROID_SDK_ROOT`/`ANDROID_HOME` or use the standard location. SairTrace does not accept SDK licenses. Legacy ADB output without transport IDs can be listed but not inspected. No cryptographic signature/hash check of `adb.exe` or companion DLLs is implemented; path and version checks do not prove binary authenticity. Use only official installations and complete legal/security review before packaging.
 
-The UI exposes only a masked serial suffix for multiple-device disambiguation; the full serial stays in the adapter and is not persisted. Connection monitoring polls every five seconds only while the overview is open. Real USB/OEM behavior and performance baselines remain unverified until an authorized device is available.
+The UI exposes only a masked serial suffix for multiple-device disambiguation; the full serial stays in the adapter and is not persisted. Connection monitoring polls every five seconds only while the overview is open. A read-only USB smoke on one authorized Samsung Galaxy A71 (Android 13/API 33) verified discovery, explicit selection, and the four supported metadata fields. A direct unplug/reconnect produced zero listed devices while disconnected and a new transport session after reconnect. With a selected device, the app cleared selection and metadata after unplug; reconnect recovery and broader OEM behavior remain unverified. The development host's ADB executable had a valid Google LLC Authenticode signature, but SairTrace does not enforce signature verification. Performance baselines remain pending.
 
 ## Approval reference
 
