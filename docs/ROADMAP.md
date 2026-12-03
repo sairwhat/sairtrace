@@ -4,7 +4,7 @@ Phase 0 implementation is complete on `feature/phase-0-foundation` and awaits ow
 
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
-| 0 Foundation | **Implemented; owner acceptance pending.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks and native debug build passed; initial CI setup issue corrected and rerun pending; no device mutation or scanner; unresolved decisions recorded |
+| 0 Foundation | **Implemented; owner acceptance pending.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks, native debug build, and Windows CI passed; no device mutation or scanner; unresolved decisions recorded |
 | 1 Shell/UI | Navigation, design tokens, Simple/Advanced shells, state components | Keyboard/resizing checks; clearly labeled fixtures only; no fake live results |
 | 2 ADB | Tool discovery, explicit USB device/session selection, capabilities, safe runner | Multiple/unauthorized/offline/disconnect tests; real USB read-only smoke test; compatibility plan and measured performance baselines |
 | 3 Inventory | Per-user package listing, filtering, details, protection signals | Fixture + device comparisons; disabled/no-launcher/partial coverage; profile limitations visible |
@@ -27,7 +27,7 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 - Phase / branch / commit: 0 Foundation / `feature/phase-0-foundation` / implementation commit `c8c60cf` (follow-up CI correction is recorded in Git history).
 - Authorization (date and scope): Owner authorized Phase 0 on 2026-12-03, including environment/repository preflight, foundation implementation, checks, documentation, commit and push; no Phase 1 or merge.
 - Implementation status: Implemented; owner acceptance pending.
-- Checks and evidence: See [TESTING](TESTING.md); GitHub Actions setup correction is pushed next and the rerun result remains pending.
+- Checks and evidence: See [TESTING](TESTING.md); GitHub Actions run 47023360504 passed on commit `9dc860e`.
 - Limitations / unresolved decisions: No ADB/device capabilities; Windows release-profile build exceeds available memory; project license, production identity/icon, target minimum OS, distribution and signing remain open.
 - Owner acceptance (date and scope): Pending.
 
