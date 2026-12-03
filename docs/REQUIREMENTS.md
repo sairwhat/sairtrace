@@ -5,8 +5,8 @@ Priority: M = initial core release must satisfy; S = planned improvement; L = la
 | ID | Priority | Requirement and acceptance criterion |
 | --- | --- | --- |
 | DEV-01 | M | Detect ADB availability/version and authorized, unauthorized, offline and multiple devices; show actionable connection guidance. |
-| DEV-02 | M | Explicit selection of device/session and Android user; no implicit fallback. Disconnect invalidates pending actions. |
-| DEV-03 | M | USB onboarding explains debugging authorization and how to revoke access; never bypass authorization. |
+| DEV-02 | M | Explicit selection of device/session and Android user; no implicit fallback. Bind operations to the selected serial and current ADB transport ID where available; disconnect/session changes invalidate selection. |
+| DEV-03 | M | USB onboarding explains debugging authorization and how to revoke access; never bypass authorization. Phase 2 must fail closed when the ADB response lacks a stable transport ID. |
 | DEV-04 | S | Wireless ADB using explicit pairing/connection only; no network sweep or legacy insecure enablement. |
 | INV-01 | M | List packages visible to ADB for the supported user, including no-launcher and disabled packages where observable; identify partial inventory. |
 | INV-02 | M | Search/filter by label, package ID, install type, launcher state and findings; distinguish missing metadata from blank values. |

@@ -2,7 +2,7 @@
 
 ## Proposed workspace
 
-Phase 0 creates the root workspace, `sairtrace-core`, the thin `src-tauri` host, and the React UI. Phase 1 adds responsive navigation, Simple/Advanced presentation modes, design tokens, and reusable accessible state panels. The core crate remains platform-independent and forbids unsafe Rust. There are no device adapters, service implementations, registered Tauri commands, scanning or mutation features; the window has no Tauri API permissions. Every device-dependent view states that data is unavailable, and the shell uses no device fixtures. The remaining crates below are created only in their authorized phases.
+Phase 0 established the root workspace, `sairtrace-core`, the thin `src-tauri` host, and React UI. Phase 1 added responsive navigation, Simple/Advanced modes, design tokens, and accessible state panels. Phase 2 adds the platform-independent device contract and the `sairtrace-adb` adapter. The core still has no Tauri dependency; the host composes the adapter and maps it to a narrow DTO/IPC surface. Inventory, scanning, persistence, mutation, and the later adapters remain out of scope until authorized.
 
 ```text
 sairtrace/
@@ -15,8 +15,8 @@ sairtrace/
   crates/
     sairtrace-core/          # domain, service contracts, rules and safety policy
     sairtrace-adb/           # process runner, transport and parsers
-    sairtrace-apk/           # bounded APK inspection adapters
-    sairtrace-storage/       # SQLite migrations and repositories
+    sairtrace-apk/           # bounded APK inspection adapters (later phase)
+    sairtrace-storage/       # SQLite migrations and repositories (later phase)
   tests/fixtures/            # synthetic or authorized redacted data
   docs/
   .github/workflows/
@@ -38,13 +38,17 @@ flowchart TD
 
 ## Service contracts
 
-`DeviceService`: enumerate, select, capability probe, session invalidation. `InventoryService`: list and inspect packages for explicit user. `ApkInspector`: metadata, split set, resource resolution, hashes, signature verification. `DetectionService`: immutable snapshot + ruleset → findings and coverage. `TraceService`: bounded stream → normalized observations and incident correlations. `RemediationService`: preview, confirm, execute, verify. `HistoryRepository`: structured scan and action records. Names illustrative; use domain types rather than strings everywhere.
+`DeviceService` currently exposes refresh, explicit selection, selection clearing, and supported metadata reads. Core types (`DeviceId`, connection states, cancellation token, metadata, and structured errors) have no Tauri or process dependency. `sairtrace-adb` implements the contract with fixed ADB operations and testable process execution. Future contracts include inventory, APK inspection, detection, trace, remediation, and history; they are not implemented in this phase.
+
+The Phase 2 desktop overview polls connection state every five seconds while open and stops polling when the view closes. It presents ready, unauthorized, offline, and unsupported states without exposing full serials. A masked serial suffix distinguishes entries with similar labels. Metadata is a separate explicit request after operator authorization and one-device selection. The implemented fields are manufacturer, model, Android release, and API level; absent or invalid fields stay unavailable.
 
 Core records: `DeviceSession { session_id, transport_identity, generation, capabilities }`; `AppKey { session_id, user_id, package_id }`; `AppSnapshot { key, version, collected_at, evidence_fields, protection_state }`; `Observation { source, observed_at, status, value, diagnostic_code }`; `Finding { rule_id, rule_version, signal_strength, explanation, evidence_refs }`; `ActionPlan { action_id, target, expected_state, expiry, warnings }`; `ActionResult { command_outcome, verified_state, verification_time }`. Use explicit enums for unsupported, unavailable, permission denied, parse failed and stale. Never collapse unknown to false. IDs and timestamps have defined scope; monotonic clock for timeouts, UTC for history.
 
 ## ADB and process security
 
-Resolve a trusted explicit executable path from configured SDK locations or user-approved selection, show version/provenance, avoid current-directory lookup and unsafe DLL search. No automatic install until acquisition policy approved. Use argument arrays, fixed operation allowlists, strict validation of serial/user/package/path arguments and remote-shell escaping where unavoidable. Do not allow arbitrary shell fragments. Every device command uses explicit target; capability-probe commands and parsers are version-tested. Treat output as hostile; byte/time limits, kill child on cancellation/timeout, bounded streaming queues. Do not kill a shared ADB server on app exit; stop only owned child processes. Reject changed target identity before operations, and mark in-flight mutation uncertain on disconnect. Use per-device mutation serialization and generation checks; never claim atomicity across ADB calls.
+Resolve ADB only below absolute configured SDK roots (`ANDROID_SDK_ROOT`, `ANDROID_HOME`) or the platform's standard Android SDK location; do not search `PATH`, the current directory, or accept an executable path through IPC. Reject invalid path structure, canonicalize the executable, and validate its `adb version` banner before discovery. Show version and discovery source, never the full host path. The app does not download or bundle SDK binaries; user-managed official Platform-Tools installation remains subject to distribution/legal review.
+
+Phase 2 permits only `version`, `devices -l`, and fixed `-s <validated serial> -t <current transport ID> shell getprop <fixed property>` operations. Device-side property names are constants; serial and numeric transport IDs use narrow grammars. If `devices -l` lacks a transport ID, the device remains visible but cannot be selected. Reconnects receive new IDs and expire the prior session. Remove `ANDROID_SERIAL` and ADB server address/socket overrides from child environments so requests cannot silently target another configured server/device. Use argument arrays, bounded stdout/stderr, operation-specific deadlines, cancellation, and kill only the ADB client child. Never kill the shared local ADB server. The Tauri capability grants only five generated typed commands (refresh, cancel, select, clear selection, and metadata read); frontend IPC cannot set an executable, serial, arbitrary arguments, or shell command. Full serials remain inside the adapter; the UI shows only a masked suffix to distinguish devices with similar labels. USB and local emulator are supported transports; network ADB is identified but rejected in this phase.
 
 ## IPC, local data and network
 

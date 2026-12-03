@@ -1,7 +1,378 @@
 #![forbid(unsafe_code)]
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use sairtrace_adb::AdbDeviceService;
+use sairtrace_core::device::{
+    AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
+    DeviceService, DeviceSnapshot, DeviceState, DeviceSummary, DeviceTransport, MetadataField,
+    MetadataUnavailableReason,
+};
+use serde::Serialize;
+use tauri::{State, async_runtime};
+
 pub fn run() {
     tauri::Builder::default()
+        .manage(AppState::new())
+        .invoke_handler(tauri::generate_handler![
+            refresh_devices,
+            cancel_device_operation,
+            select_device,
+            clear_device_selection,
+            read_selected_device_metadata
+        ])
         .run(tauri::generate_context!())
         .expect("failed to start the SairTrace desktop shell");
+}
+
+struct AppState {
+    devices: Arc<AdbDeviceService>,
+    operations: Mutex<OperationRegistry>,
+}
+
+impl AppState {
+    fn new() -> Self {
+        Self {
+            devices: Arc::new(AdbDeviceService::new()),
+            operations: Mutex::new(OperationRegistry::default()),
+        }
+    }
+
+    fn begin_operation(&self, operation_id: &str) -> Result<CancellationToken, UiError> {
+        self.operations
+            .lock()
+            .map_err(|_| UiError::internal())?
+            .begin(operation_id)
+            .map_err(UiError::from)
+    }
+
+    fn finish_operation(&self, operation_id: &str) -> Result<(), UiError> {
+        self.operations
+            .lock()
+            .map_err(|_| UiError::internal())?
+            .finish(operation_id);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct OperationRegistry {
+    active: HashMap<String, CancellationToken>,
+}
+
+impl OperationRegistry {
+    fn begin(&mut self, operation_id: &str) -> Result<CancellationToken, DeviceError> {
+        if !valid_operation_id(operation_id) || self.active.contains_key(operation_id) {
+            return Err(DeviceError::new(DeviceErrorCode::InvalidOperationId));
+        }
+        if !self.active.is_empty() {
+            return Err(DeviceError::new(DeviceErrorCode::Busy));
+        }
+
+        let token = CancellationToken::new();
+        self.active.insert(operation_id.to_owned(), token.clone());
+        Ok(token)
+    }
+
+    fn cancel(&self, operation_id: &str) -> Result<bool, DeviceError> {
+        if !valid_operation_id(operation_id) {
+            return Err(DeviceError::new(DeviceErrorCode::InvalidOperationId));
+        }
+        let Some(token) = self.active.get(operation_id) else {
+            return Ok(false);
+        };
+        token.cancel();
+        Ok(true)
+    }
+
+    fn finish(&mut self, operation_id: &str) {
+        self.active.remove(operation_id);
+    }
+}
+
+fn valid_operation_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
+
+async fn run_device_operation<T, F>(
+    state: &AppState,
+    operation_id: String,
+    action: F,
+) -> Result<T, UiError>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<AdbDeviceService>, CancellationToken) -> Result<T, DeviceError> + Send + 'static,
+{
+    let token = state.begin_operation(&operation_id)?;
+    let devices = Arc::clone(&state.devices);
+    let task = async_runtime::spawn_blocking(move || action(devices, token));
+    let result = match task.await {
+        Ok(result) => result.map_err(UiError::from),
+        Err(_) => Err(UiError::internal()),
+    };
+    state.finish_operation(&operation_id)?;
+    result
+}
+
+#[tauri::command]
+async fn refresh_devices(
+    state: State<'_, AppState>,
+    operation_id: String,
+) -> Result<DeviceSnapshotDto, UiError> {
+    let snapshot = run_device_operation(&state, operation_id, |devices, cancellation| {
+        devices.refresh(&cancellation)
+    })
+    .await?;
+    Ok(snapshot.into())
+}
+
+#[tauri::command]
+fn cancel_device_operation(
+    state: State<'_, AppState>,
+    operation_id: String,
+) -> Result<bool, UiError> {
+    state
+        .operations
+        .lock()
+        .map_err(|_| UiError::internal())?
+        .cancel(&operation_id)
+        .map_err(UiError::from)
+}
+
+#[tauri::command]
+fn select_device(
+    state: State<'_, AppState>,
+    device_id: u64,
+    revision: u64,
+    operator_authorized: bool,
+) -> Result<SelectedDeviceDto, UiError> {
+    let selected = state
+        .devices
+        .select(DeviceId::from_raw(device_id), revision, operator_authorized)
+        .map_err(UiError::from)?;
+    Ok(SelectedDeviceDto {
+        device_id: selected.device_id.raw(),
+        revision: selected.revision,
+    })
+}
+
+#[tauri::command]
+fn clear_device_selection(state: State<'_, AppState>) -> Result<(), UiError> {
+    state.devices.clear_selection().map_err(UiError::from)
+}
+
+#[tauri::command]
+async fn read_selected_device_metadata(
+    state: State<'_, AppState>,
+    operation_id: String,
+) -> Result<DeviceMetadataDto, UiError> {
+    let metadata = run_device_operation(&state, operation_id, |devices, cancellation| {
+        devices.read_selected_metadata(&cancellation)
+    })
+    .await?;
+    Ok(metadata.into())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiError {
+    code: &'static str,
+    message: &'static str,
+}
+
+impl UiError {
+    const fn internal() -> Self {
+        Self {
+            code: "internal",
+            message: "The device request could not be completed due to an internal error.",
+        }
+    }
+}
+
+impl From<DeviceError> for UiError {
+    fn from(error: DeviceError) -> Self {
+        let code = match error.code {
+            DeviceErrorCode::AdbNotFound => "adbNotFound",
+            DeviceErrorCode::InvalidAdbExecutable => "invalidAdbExecutable",
+            DeviceErrorCode::AdbCommandFailed => "adbCommandFailed",
+            DeviceErrorCode::TimedOut => "timedOut",
+            DeviceErrorCode::Cancelled => "cancelled",
+            DeviceErrorCode::OutputLimitExceeded => "outputLimitExceeded",
+            DeviceErrorCode::MalformedResponse => "malformedResponse",
+            DeviceErrorCode::TooManyDevices => "tooManyDevices",
+            DeviceErrorCode::NoSuchDevice => "noSuchDevice",
+            DeviceErrorCode::DeviceNotReady => "deviceNotReady",
+            DeviceErrorCode::UnsupportedTransport => "unsupportedTransport",
+            DeviceErrorCode::SessionIdentityUnavailable => "sessionIdentityUnavailable",
+            DeviceErrorCode::SelectionRequired => "selectionRequired",
+            DeviceErrorCode::SelectionExpired => "selectionExpired",
+            DeviceErrorCode::AuthorizationRequired => "authorizationRequired",
+            DeviceErrorCode::Busy => "busy",
+            DeviceErrorCode::InvalidOperationId => "invalidOperationId",
+            DeviceErrorCode::Internal => "internal",
+        };
+        Self {
+            code,
+            message: error.safe_message(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdbToolDto {
+    version: String,
+    source: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceSummaryDto {
+    id: u64,
+    state: &'static str,
+    transport: &'static str,
+    session_identity_available: bool,
+    identity_hint: String,
+    model_hint: Option<String>,
+    product_hint: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceSnapshotDto {
+    revision: u64,
+    tool: AdbToolDto,
+    devices: Vec<DeviceSummaryDto>,
+    selected: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectedDeviceDto {
+    device_id: u64,
+    revision: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataFieldDto {
+    state: &'static str,
+    value: Option<String>,
+    reason: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceMetadataDto {
+    manufacturer: MetadataFieldDto,
+    model: MetadataFieldDto,
+    android_release: MetadataFieldDto,
+    api_level: MetadataFieldDto,
+}
+
+impl From<DeviceSnapshot> for DeviceSnapshotDto {
+    fn from(snapshot: DeviceSnapshot) -> Self {
+        Self {
+            revision: snapshot.revision,
+            tool: AdbToolDto {
+                version: snapshot.tool.version,
+                source: match snapshot.tool.source {
+                    AdbToolSource::AndroidSdkRoot => "androidSdkRoot",
+                    AdbToolSource::AndroidHome => "androidHome",
+                    AdbToolSource::StandardSdkLocation => "standardSdkLocation",
+                },
+            },
+            devices: snapshot.devices.into_iter().map(Into::into).collect(),
+            selected: snapshot.selected.map(DeviceId::raw),
+        }
+    }
+}
+
+impl From<DeviceSummary> for DeviceSummaryDto {
+    fn from(device: DeviceSummary) -> Self {
+        Self {
+            id: device.id.raw(),
+            state: match device.state {
+                DeviceState::Ready => "ready",
+                DeviceState::Unauthorized => "unauthorized",
+                DeviceState::Offline => "offline",
+                DeviceState::Unsupported => "unsupported",
+            },
+            transport: match device.transport {
+                DeviceTransport::Usb => "usb",
+                DeviceTransport::Emulator => "emulator",
+                DeviceTransport::NetworkUnsupported => "networkUnsupported",
+                DeviceTransport::Unknown => "unknown",
+            },
+            session_identity_available: device.session_identity_available,
+            identity_hint: device.identity_hint,
+            model_hint: device.model_hint,
+            product_hint: device.product_hint,
+        }
+    }
+}
+
+impl From<DeviceMetadata> for DeviceMetadataDto {
+    fn from(metadata: DeviceMetadata) -> Self {
+        Self {
+            manufacturer: metadata.manufacturer.into(),
+            model: metadata.model.into(),
+            android_release: metadata.android_release.into(),
+            api_level: metadata.api_level.into(),
+        }
+    }
+}
+
+impl From<MetadataField> for MetadataFieldDto {
+    fn from(field: MetadataField) -> Self {
+        match field {
+            MetadataField::Available(value) => Self {
+                state: "available",
+                value: Some(value),
+                reason: None,
+            },
+            MetadataField::Unavailable(reason) => Self {
+                state: "unavailable",
+                value: None,
+                reason: Some(match reason {
+                    MetadataUnavailableReason::EmptyValue => "empty",
+                    MetadataUnavailableReason::InvalidValue => "invalid",
+                }),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OperationRegistry;
+    use sairtrace_core::device::DeviceErrorCode;
+
+    #[test]
+    fn operation_registry_only_accepts_bounded_identifiers_and_cancels_matching_work() {
+        let mut registry = OperationRegistry::default();
+        assert_eq!(
+            registry.begin("../adb shell").expect_err("unsafe id").code,
+            DeviceErrorCode::InvalidOperationId
+        );
+        let token = registry.begin("ui-refresh-1").expect("safe id");
+        assert!(registry.cancel("ui-refresh-1").expect("cancel"));
+        assert!(token.is_cancelled());
+        assert_eq!(
+            registry
+                .begin("ui-refresh-1")
+                .expect_err("duplicate id")
+                .code,
+            DeviceErrorCode::InvalidOperationId
+        );
+        registry.finish("ui-refresh-1");
+        assert!(!registry.cancel("ui-refresh-1").expect("finished operation"));
+    }
 }

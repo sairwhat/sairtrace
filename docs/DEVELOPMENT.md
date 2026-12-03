@@ -14,18 +14,38 @@ The GitHub repository had no refs: `git ls-remote --heads --tags https://github.
 
 Exact dependency versions are pinned in `package.json`, `pnpm-lock.yaml`, `Cargo.lock` and `rust-toolchain.toml`. License metadata was reviewed for 152 frontend packages (none missing) and 405 registry Cargo packages (all have license expressions); the two local crates have `publish = false`. This is metadata review, not legal clearance or a project license selection. See [DISTRIBUTION](DISTRIBUTION.md).
 
+### Phase 2 ADB setup
+
+The ADB adapter requires an owner-managed Android SDK Platform-Tools installation. It discovers only `ANDROID_SDK_ROOT`, `ANDROID_HOME`, and the platform's standard Android SDK path; the frontend cannot supply an executable path. Use Android Studio SDK Manager or the official Android Developers Platform-Tools page. SairTrace does not download, bundle, or install SDK binaries and does not accept SDK licenses for the owner. USB debugging authorization must be approved on the unlocked device; revoke the host authorization from Developer options when finished. Refresh and selection require an ADB `transport_id`; older output without a stable session ID is listed but cannot be selected.
+
 ## Local verification workflow
 
 Use local incremental verification as the routine path. Keep the existing dependency installation and Cargo target cache. Run `pnpm install --frozen-lockfile` only for a fresh environment or after dependency/lockfile changes. Run `pnpm check` for frontend changes; it covers lint, typecheck, tests and Vite build. When Rust files change, run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings`, and `cargo test --workspace --locked --jobs 1`. Use `cargo check --workspace --locked --jobs 1` or a full `pnpm tauri build --debug --no-bundle` when Rust/native integration changes or phase acceptance requires a desktop build. Avoid repeating unaffected checks.
 
+### Recommended low-memory Cargo configuration
+
+On memory-constrained Windows hosts, use one Cargo job and disable debug symbols for the test and development profiles in the current shell before running relevant checks. This configuration passed the Phase 2 workspace tests and native Tauri debug build after earlier pagefile-related failures:
+
+```powershell
+$env:CARGO_BUILD_JOBS = '1'
+$env:CARGO_PROFILE_TEST_DEBUG = '0'
+$env:CARGO_PROFILE_DEV_DEBUG = '0'
+cargo test --workspace --locked --jobs 1 -- --test-threads=1
+pnpm.cmd tauri build --debug --no-bundle
+```
+
+These overrides are process-scoped; they do not alter `Cargo.toml`, release settings, or Windows pagefile configuration. Keep the existing incremental target cache and installed dependencies. Do not clean or reinstall as a memory workaround. The single-job build may take longer, and release-profile memory remains a separate distribution limitation.
+
 Phase 1 adds test-only `@testing-library/react`, `@testing-library/dom`, `@testing-library/user-event` and `jsdom` dependencies, pinned exactly in `package.json` and `pnpm-lock.yaml`; the application runtime dependency set is unchanged. They support DOM-level keyboard and state tests, not device simulation.
+
+Phase 2 adds `@tauri-apps/api` 2.13.0 for the typed IPC bridge (Apache-2.0 OR MIT per package metadata); the Rust adapter uses the standard library and the local core only. No ADB binary or new Rust process/runtime dependency was added.
 
 Do not trigger or wait for GitHub Actions during routine development. The workflow is retained for manual `workflow_dispatch` runs and must not subscribe to pushes or pull requests. Never omit relevant security or functional verification to save time. Defer routine release-profile builds and installer packaging until Phase 13. The Phase 0 release-profile Tauri build exceeded available memory during Windows dependency optimization; this remains an open distribution limitation. Exact Phase 0 evidence is in [TESTING](TESTING.md).
 
 ## Git and CI
 
-Remote: https://github.com/sairwhat/sairtrace.git. Phase 0 and Phase 1 are accepted and merged; Phase 1 merge commit is `c2279fe`. Phase 2 uses `feature/phase-2-adb-device-management`. Proposed flow: `main` for releases, `develop` for integration if owner approves, and feature branches. Never change remote visibility or branch protections without consent. GitHub Actions is manual-only through `workflow_dispatch`; pushes and pull requests do not trigger it. Keep least-privilege workflow permissions, pinned trusted actions, no secrets in workflows and no real-device mutations in CI.
+Remote: https://github.com/sairwhat/sairtrace.git. Phase 0 and Phase 1 are accepted and merged; Phase 1 merge commit is `c2279fe`. Phase 2 was approved and its merge to `main` authorized on 2026-12-04. Phase 3 uses `feature/phase-3-application-inventory` and must remain unmerged pending owner approval. Proposed flow: `main` for releases, `develop` for integration if owner approves, and feature branches. Never change remote visibility or branch protections without consent. GitHub Actions is manual-only through `workflow_dispatch`; pushes and pull requests do not trigger it. Keep least-privilege workflow permissions, pinned trusted actions, no secrets in workflows and no real-device mutations in CI.
 
 ## Phase boundaries
 
-Phase 0 established the tooling and honest shell. Phase 1 added the desktop presentation shell, was manually accepted and owner-approved on 2026-12-03, and merged to `main` as `c2279fe`. Phase 2 is authorized for ADB integration and read-only device management. Inventory, detection, permission changes and removal remain outside scope; Phase 3 is not authorized. Do not select a software license or accept Android SDK terms on behalf of the owner.
+Phase 0 established the tooling and honest shell. Phase 1 added the desktop presentation shell, was manually accepted and owner-approved on 2026-12-03, and merged to `main` as `c2279fe`. Phase 2 is owner-approved and merge-authorized; Phase 3 is authorized for read-only application inventory and inspection on 2026-12-04. Phase 4 and later remain unauthorized. Threat scoring, permission changes, disabling and removal remain outside Phase 3. Do not select a software license or accept Android SDK terms on behalf of the owner.

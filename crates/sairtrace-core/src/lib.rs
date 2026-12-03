@@ -1,6 +1,8 @@
 //! Platform-independent domain and safety policy for SairTrace.
 //!
-//! The Phase 0 foundation intentionally contains no device, scanning, or
-//! remediation behavior.
+//! Device contracts live here; concrete transport and desktop integrations
+//! remain in separate adapter crates.
 
 #![forbid(unsafe_code)]
+
+pub mod device;

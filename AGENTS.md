@@ -19,6 +19,7 @@ Apply these rules to all work in this repository. Read README.md, docs/PRODUCT.m
 - Reuse installed dependencies and incremental build artifacts. Do not reinstall dependencies or repeat checks when the relevant code and lockfiles have not changed.
 - Run the checks relevant to each change. Never omit needed functional or security verification to save time.
 - Run a full Tauri debug build when native integration changes or phase acceptance requires it. Defer routine release-profile builds and installer packaging until the distribution phase.
+- On memory-constrained Windows hosts, prefer the process-scoped low-memory Cargo settings documented in `docs/DEVELOPMENT.md`: one build job and debug symbols disabled for test/dev profiles. Do not change system pagefile settings or clean/reinstall solely for this workaround.
 
 ## Security invariants
 

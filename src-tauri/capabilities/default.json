@@ -3,5 +3,11 @@
   "identifier": "default",
   "description": "Minimal permissions for the SairTrace desktop window.",
   "windows": ["main"],
-  "permissions": []
+  "permissions": [
+    "allow-refresh-devices",
+    "allow-cancel-device-operation",
+    "allow-select-device",
+    "allow-clear-device-selection",
+    "allow-read-selected-device-metadata"
+  ]
 }
