@@ -1,6 +1,6 @@
 # Compatibility
 
-Phase 0 host build and process startup were verified on the development Windows x64 machine only (Windows build environment: MSVC 19.52.37029, Windows SDK 10.0.26100.0, WebView2 Runtime 159.0.4402.36). This does not establish a supported Windows version or clean-machine compatibility. No Android device, emulator, ADB transport or device feature has been tested. Windows-first and cross-platform design remain proposed, not declared support. Select minimum OS/API versions after environment and device evaluation. Do not equate Android API level with OEM behavior.
+Phase 0/1 host build, startup and native window resizing were verified on the development Windows x64 machine only (MSVC 19.52.37029, Windows SDK 10.0.26100.0, WebView2 Runtime 159.0.4402.36). The window is configured at 1180×760 with 720×480 minimum logical dimensions; the resize smoke used the installed WebView2 runtime. This does not establish a supported Windows version or clean-machine compatibility. No Android device, emulator, ADB transport or device feature has been tested. Windows-first and cross-platform design remain proposed, not declared support. Select minimum OS/API versions after environment and device evaluation. Do not equate Android API level with OEM behavior.
 
 ## Proposed validation matrix
 

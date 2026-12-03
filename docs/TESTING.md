@@ -54,6 +54,20 @@ Environment: Windows x64; Rustup 1.29.3; Rust/Cargo 1.100.1 stable `x86_64-pc-wi
 
 GitHub Actions run [47023070790](https://github.com/sairwhat/sairtrace/actions/runs/47023070790) initially failed before dependency installation: `actions/setup-node` could not find pnpm because the optional pnpm cache was configured before pnpm itself was installed. That cache configuration was removed. The Windows rerun [47023360504](https://github.com/sairwhat/sairtrace/actions/runs/47023360504) on commit `9dc860e` passed every step, including toolchain/dependency setup, Rust formatting, Clippy, Rust tests, frontend checks and the Tauri debug build. No application checks ran in the initial failed job because those steps were skipped. No ADB is installed and no emulator or real Android device was used. There is no device compatibility, scan, detection, or remediation evidence. Packaging, `pnpm tauri dev`, clean-machine install, and visual UX review were not run.
 
+## Phase 1 verification record (2026-12-03)
+
+Implementation commit: `0c7cbcc` on `feature/phase-1-shell-design-system`. Verification host: Windows x64, Node.js 26.13.1, pnpm 12.23.0, Rust/Cargo 1.100.1. In this PowerShell invocation `rustc` and `cargo` were not on `PATH`; the installed rustup toolchain binaries were verified at `%USERPROFILE%\.cargo\bin`. No Rust source changed in this phase.
+
+| Command / check | Result |
+| --- | --- |
+| `pnpm check` | Passed: ESLint, TypeScript, 9 Vitest tests across 2 files, and Vite production build. |
+| `pnpm test` after pinning `@testing-library/user-event` 14.6.14 | Passed: the same 9 tests. No application source changed between these test runs. |
+| `pnpm.cmd run typecheck` after the final test-library pin | Passed (`tsc --noEmit`). The PowerShell `pnpm` shim failed to load `Split-Path`; invoking the installed `.cmd` entry point worked. |
+| `pnpm tauri build --debug --no-bundle` | Passed incrementally; produced `target/debug/sairtrace-tauri.exe`. The configured window is 1180×760 with 720×480 minimum logical dimensions. |
+| Native startup and resize smoke | Launched hidden; process stayed alive. Win32 resize changed outer bounds from 1196×799 to 800×560 and then 1180×760. Only the launched process was stopped. This checked window resizing, not screenshot appearance. |
+
+The tests cover keyboard tab/Enter navigation, active-page state, mode switching, state announcements, no invented results, and explicit trace/history limitations in JSDOM. Native resizing exercised a compact and expanded window size; visual screenshot review and screen-reader testing were not performed by the implementation agent. The owner completed manual UI acceptance and approved Phase 1 on 2026-12-03. No remote CI was triggered or awaited under the manual-only workflow policy. No Rust code changed in Phase 1, so Rust checks were not repeated. The release-profile build was not rerun; its Phase 0 memory limitation remains documented. No ADB, emulator or real device was used in Phase 1.
+
 ## Gate report
 
 Record exact commands, exit statuses, test counts, relevant commit, platform/tool versions, manual steps, skipped tests and blockers. A fixture pass is not a hardware pass. Release requires clean-machine setup, security review and validated supported matrix.

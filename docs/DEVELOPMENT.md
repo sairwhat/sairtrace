@@ -18,12 +18,14 @@ Exact dependency versions are pinned in `package.json`, `pnpm-lock.yaml`, `Cargo
 
 Use local incremental verification as the routine path. Keep the existing dependency installation and Cargo target cache. Run `pnpm install --frozen-lockfile` only for a fresh environment or after dependency/lockfile changes. Run `pnpm check` for frontend changes; it covers lint, typecheck, tests and Vite build. When Rust files change, run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings`, and `cargo test --workspace --locked --jobs 1`. Use `cargo check --workspace --locked --jobs 1` or a full `pnpm tauri build --debug --no-bundle` when Rust/native integration changes or phase acceptance requires a desktop build. Avoid repeating unaffected checks.
 
+Phase 1 adds test-only `@testing-library/react`, `@testing-library/dom`, `@testing-library/user-event` and `jsdom` dependencies, pinned exactly in `package.json` and `pnpm-lock.yaml`; the application runtime dependency set is unchanged. They support DOM-level keyboard and state tests, not device simulation.
+
 Do not trigger or wait for GitHub Actions during routine development. The workflow is retained for manual `workflow_dispatch` runs and must not subscribe to pushes or pull requests. Never omit relevant security or functional verification to save time. Defer routine release-profile builds and installer packaging until Phase 13. The Phase 0 release-profile Tauri build exceeded available memory during Windows dependency optimization; this remains an open distribution limitation. Exact Phase 0 evidence is in [TESTING](TESTING.md).
 
 ## Git and CI
 
 Remote: https://github.com/sairwhat/sairtrace.git. The repository was bootstrapped with a documentation baseline on `main`; Phase 0 is accepted and merged, and Phase 1 uses a feature branch. Proposed flow: `main` for releases, `develop` for integration if owner approves, and feature branches. Never change remote visibility or branch protections without consent. GitHub Actions is manual-only through `workflow_dispatch`; pushes and pull requests do not trigger it. Keep least-privilege workflow permissions, pinned trusted actions, no secrets in workflows and no real-device mutations in CI.
 
-## Phase 0 constraints
+## Phase boundaries
 
-Phase 0 established the tooling and honest shell. It did not add device access, app inventory, scanning, deletion, SDK binary bundling, updater or production signing. The next phase is governed by the current authorization record in [ROADMAP](ROADMAP.md). Do not select a software license on behalf of the owner.
+Phase 0 established the tooling and honest shell. Phase 1 added the desktop presentation shell and was owner-approved after manual UI acceptance on 2026-12-03; its merge is being recorded. Phase 2 is authorized for ADB integration and read-only device management. Inventory, detection, permission changes and removal remain outside scope; Phase 3 is not authorized. Do not select a software license or accept Android SDK terms on behalf of the owner.
