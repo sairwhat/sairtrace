@@ -1,5 +1,9 @@
 # Testing strategy
 
+## Development verification policy
+
+Routine verification is local and incremental. Run only the checks relevant to changed code; reuse installed dependencies and build caches. Do not repeat tests, clean builds or dependency installation when the tested code and lockfiles are unchanged. Do not trigger or wait for remote CI during routine development. GitHub Actions remains available only through manual `workflow_dispatch`; pushes and pull requests must not trigger it. Run full Tauri debug builds when native integration or phase acceptance requires them. Defer routine release-profile builds and installer packaging until Phase 13. Never skip relevant security or functional verification merely to save time.
+
 ## Layers
 
 - Rust unit tests for types, validators, rule determinism, protection policy, command construction, parser bounds and state transitions.
