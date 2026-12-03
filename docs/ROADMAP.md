@@ -1,11 +1,11 @@
 # Roadmap
 
-Phase 0 was explicitly approved and merged on 2026-12-03. Phase 1 (Desktop Application Shell and Design System) is authorized and in progress; Phase 2 and later remain **not authorized**. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
+Phase 0 was explicitly approved and merged on 2026-12-03. Phase 1 (Desktop Application Shell and Design System) is implemented and awaits owner acceptance; Phase 2 and later remain **not authorized**. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
 
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
 | 0 Foundation | **Owner-approved and merged.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks, native debug build, and Windows CI passed; no device mutation or scanner; unresolved decisions recorded |
-| 1 Shell/UI | **Authorized; implementation in progress.** Navigation, design tokens, Simple/Advanced shells, state components | Keyboard/resizing checks; clearly labeled fixtures only; no fake live results |
+| 1 Shell/UI | **Implemented; owner acceptance pending.** Navigation, design tokens, Simple/Advanced shells, state components | Local keyboard/state tests and native window resize check passed; no device fixtures or fake live results |
 | 2 ADB | Tool discovery, explicit USB device/session selection, capabilities, safe runner | Multiple/unauthorized/offline/disconnect tests; real USB read-only smoke test; compatibility plan and measured performance baselines |
 | 3 Inventory | Per-user package listing, filtering, details, protection signals | Fixture + device comparisons; disabled/no-launcher/partial coverage; profile limitations visible |
 | 4 APK metadata | Base/splits, labels/icons/locales, signer/hash inspection | Benign fixtures with blank/normal/adaptive resources; malformed/oversized inputs safely rejected; tool license plan |
@@ -33,11 +33,11 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 1 record
 
-- Phase / branch / commit: 1 Desktop Application Shell and Design System / feature branch to be recorded.
+- Phase / branch / commit: 1 Desktop Application Shell and Design System / `feature/phase-1-shell-design-system` / implementation commit recorded after commit.
 - Authorization (date and scope): Owner authorized Phase 1 on 2026-12-03; Phase 2 is not authorized.
-- Implementation status: In progress.
-- Checks and evidence: To be recorded at phase review.
-- Limitations / unresolved decisions: No Android device features in this phase; design identity remains provisional.
+- Implementation status: Implemented; owner acceptance pending.
+- Checks and evidence: See [TESTING](TESTING.md); keyboard/state tests, local frontend checks, Tauri debug build and native resize smoke passed.
+- Limitations / unresolved decisions: No Android device features; no screenshot/manual visual review or screen-reader test; design identity remains provisional.
 - Owner acceptance (date and scope): Pending.
 
 ## Phase record template
