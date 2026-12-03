@@ -22,7 +22,7 @@ Do not trigger or wait for GitHub Actions during routine development. The workfl
 
 ## Git and CI
 
-Remote: https://github.com/sairwhat/sairtrace.git. The repository was bootstrapped with a documentation baseline on `main`; Phase 0 is approved for merge and Phase 1 uses a feature branch. Proposed flow: `main` for releases, `develop` for integration if owner approves, and feature branches. Never change remote visibility or branch protections without consent. GitHub Actions is manual-only through `workflow_dispatch`; pushes and pull requests do not trigger it. Keep least-privilege workflow permissions, pinned trusted actions, no secrets in workflows and no real-device mutations in CI.
+Remote: https://github.com/sairwhat/sairtrace.git. The repository was bootstrapped with a documentation baseline on `main`; Phase 0 is accepted and merged, and Phase 1 uses a feature branch. Proposed flow: `main` for releases, `develop` for integration if owner approves, and feature branches. Never change remote visibility or branch protections without consent. GitHub Actions is manual-only through `workflow_dispatch`; pushes and pull requests do not trigger it. Keep least-privilege workflow permissions, pinned trusted actions, no secrets in workflows and no real-device mutations in CI.
 
 ## Phase 0 constraints
 

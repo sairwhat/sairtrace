@@ -4,7 +4,7 @@ Reveal. Trace. Remove. *(Proposed tagline)*
 
 SairTrace is a desktop Android application inspector designed to help users identify, investigate and safely remove unwanted, hidden or suspicious applications from devices they own or are authorized to manage. It uses Android Debug Bridge (ADB) without requiring root. It is not a certified antivirus and cannot guarantee malware detection or removal.
 
-**Status:** Phase 0 is owner-approved for merge. Phase 1 (desktop shell and design system) is authorized and in progress; Android device inspection is not implemented. Windows is the proposed first release target; Linux and macOS remain future targets. The repository is [sairwhat/sairtrace](https://github.com/sairwhat/sairtrace.git).
+**Status:** Phase 0 is owner-approved and merged. Phase 1 (desktop shell and design system) is authorized and in progress; Android device inspection is not implemented. Windows is the proposed first release target; Linux and macOS remain future targets. The repository is [sairwhat/sairtrace](https://github.com/sairwhat/sairtrace.git).
 
 ## Product direction
 

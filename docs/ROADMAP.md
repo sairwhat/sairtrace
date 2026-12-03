@@ -1,10 +1,10 @@
 # Roadmap
 
-Phase 0 was explicitly approved for merge on 2026-12-03. Phase 1 (Desktop Application Shell and Design System) is authorized and in progress; Phase 2 and later remain **not authorized**. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
+Phase 0 was explicitly approved and merged on 2026-12-03. Phase 1 (Desktop Application Shell and Design System) is authorized and in progress; Phase 2 and later remain **not authorized**. Keep implementation and approval separate; record date, commit and evidence for each gate. Later requirements may be moved only with explicit review.
 
 | Phase | Deliverable | Exit criteria |
 | --- | --- | --- |
-| 0 Foundation | **Owner-approved; merge authorized.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks, native debug build, and Windows CI passed; no device mutation or scanner; unresolved decisions recorded |
+| 0 Foundation | **Owner-approved and merged.** Repo/environment audit, workspace, minimal Tauri build, docs, CI | Local checks, native debug build, and Windows CI passed; no device mutation or scanner; unresolved decisions recorded |
 | 1 Shell/UI | **Authorized; implementation in progress.** Navigation, design tokens, Simple/Advanced shells, state components | Keyboard/resizing checks; clearly labeled fixtures only; no fake live results |
 | 2 ADB | Tool discovery, explicit USB device/session selection, capabilities, safe runner | Multiple/unauthorized/offline/disconnect tests; real USB read-only smoke test; compatibility plan and measured performance baselines |
 | 3 Inventory | Per-user package listing, filtering, details, protection signals | Fixture + device comparisons; disabled/no-launcher/partial coverage; profile limitations visible |
@@ -24,12 +24,12 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 0 record
 
-- Phase / branch / commit: 0 Foundation / `feature/phase-0-foundation` / implementation commit `c8c60cf`; merge commit to be recorded after merge.
+- Phase / branch / commit: 0 Foundation / `feature/phase-0-foundation` / implementation commit `c8c60cf`; merged to `main` as `980f3e2`.
 - Authorization (date and scope): Owner authorized Phase 0 on 2026-12-03 for environment/repository preflight, foundation implementation, checks, documentation, commit and push. The initial authorization excluded Phase 1 and merge; both were separately approved on 2026-12-03.
-- Implementation status: Implemented and owner-approved; merge authorized.
+- Implementation status: Implemented, owner-approved, and merged to `main`.
 - Checks and evidence: See [TESTING](TESTING.md); GitHub Actions run 47023360504 passed on commit `9dc860e`.
 - Limitations / unresolved decisions: No ADB/device capabilities; Windows release-profile build exceeds available memory; project license, production identity/icon, target minimum OS, distribution and signing remain open.
-- Owner acceptance (date and scope): Approved 2026-12-03; Phase 0 implementation accepted and merge authorized.
+- Owner acceptance (date and scope): Approved 2026-12-03; Phase 0 implementation accepted and merge to `main` authorized and completed.
 
 ## Phase 1 record
 
