@@ -140,7 +140,7 @@ These items do not change the Phase 2 test results above. Release-profile builds
 
 ## Phase 3 verification (2026-12-04)
 
-Branch: `feature/phase-3-application-inventory`. Checks used the documented low-memory configuration (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_PROFILE_DEV_DEBUG=0`) and reused the existing Cargo/pnpm installations and incremental target cache.
+Branch: `feature/phase-3-application-inventory`, implementation commit `9b5b1d5`. Checks used the documented low-memory configuration (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_PROFILE_DEV_DEBUG=0`) and reused the existing Cargo/pnpm installations and incremental target cache.
 
 | Command / check | Result |
 | --- | --- |
