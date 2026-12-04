@@ -164,6 +164,29 @@ No GitHub Actions workflow was triggered or awaited. No dependencies were instal
 
 The owner approved Phase 3 after confirming ADB was working and manually verifying and accepting the application inventory interface. The owner authorized merging the Phase 3 branch to `main`. This approval does not include Phase 4 implementation decisions beyond the separate Phase 4 authorization recorded in [ROADMAP](ROADMAP.md). See [ADR 0010](adr/0010-phase-three-application-inventory.md) for the implementation decision and limits.
 
+## Phase 4 implementation verification (2026-12-04)
+
+Branch: `feature/phase-4-apk-metadata`. This record covers local automated checks and the host preflight only. Phase 4 has not been manually accepted or approved for merge. The authorized Samsung Galaxy A71 was not attached at verification time, and the host lacks Android SDK Build-Tools/AAPT2, so no device APK was read and no real-device APK metadata result is claimed.
+
+| Command / check | Result |
+| --- | --- |
+| `rustup --version`, `rustc --version`, `cargo --version` | Passed: rustup 1.29.3; Rust/Cargo 1.100.1 stable MSVC. |
+| `adb version` | Passed: Android Debug Bridge 1.0.41, Platform-Tools 37.0.3-16887417 at `C:\Android\platform-tools\adb.exe`. |
+| `adb devices -l` | Passed preflight: no transports listed. No device operation was attempted. |
+| `Get-Command aapt2`; inspect `C:\Android` and `%LOCALAPPDATA%\Android\Sdk\build-tools` | AAPT2 was not on PATH; neither checked SDK root contained a Build-Tools directory. No SDK terms were accepted or binaries downloaded. |
+| `cargo fmt --all -- --check` | Passed after formatting the new adaptive raster-layer test. |
+| `$env:CARGO_BUILD_JOBS='1'; $env:CARGO_PROFILE_TEST_DEBUG='0'; $env:CARGO_PROFILE_DEV_DEBUG='0'; cargo test --workspace --locked --jobs 1 -- --test-threads=1` | Passed: 59 tests total — 45 ADB, 12 APK, 1 core, 1 Tauri; doc-test targets passed with zero tests. Coverage includes bounded ZIP/resource parsing, malformed inputs, icon transparency/adaptive layers/vector allowlisting, signer extraction from the attributed AOSP fixture, cancellation, AAPT2 discovery, session invalidation, and cache behavior. |
+| `$env:CARGO_BUILD_JOBS='1'; $env:CARGO_PROFILE_DEV_DEBUG='0'; cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings` | Passed. |
+| `pnpm.cmd check` | Passed earlier on unchanged frontend sources: ESLint, TypeScript, 22 Vitest tests across 4 files, and Vite production build. The native build below also reran the Vite production build successfully. |
+| `$env:CARGO_BUILD_JOBS='1'; $env:CARGO_PROFILE_DEV_DEBUG='0'; $env:ANDROID_SDK_ROOT='C:\Android'; pnpm.cmd tauri build --debug --no-bundle` | Passed: Vite production assets and native Windows Tauri debug executable built incrementally. |
+| Native startup probe | Inconclusive: a separately launched second `sairtrace-tauri.exe` exited with code 101 because WebView2 reported `0x800700AA` (“The requested resource is in use”). A SairTrace process and its WebView2 children were already running; they were left untouched. This is not a Phase 4 manual UI acceptance result. |
+
+The positive signing-certificate fixture is the 4,134-byte AOSP `platform/tools/apksig` Apache-2.0 test artifact documented in `crates/sairtrace-apk/tests/fixtures/README.md`; it is not from the Galaxy A71. Parser and adapter fixture results are synthetic/fixture evidence only. Dependency downloads were not repeated. Direct dependency license expressions were checked; a complete transitive notice/provenance audit remains for distribution review. No release-profile build, installer, GitHub Actions run, physical APK transfer, AAPT2 execution, or Phase 4 manual UI acceptance was performed.
+
+The first complete Rust test run caught a failing assertion in the new adaptive-layer centering test. Review showed that the compositor preserved a tiny source layer instead of fitting it to the bounded canvas; the compositor was corrected to scale while preserving aspect ratio, and the full 59-test workspace suite then passed. The recorded result is from that rerun.
+
+Outstanding real-device verification requires the owner to reconnect and authorize the Galaxy A71 and install official Android SDK Build-Tools/AAPT2 with SDK Manager. SairTrace will not accept SDK terms, download or bundle AAPT2, or read device APKs until the explicit read-only operation can be bound to the current selected device session.
+
 ## Gate report
 
 Record exact commands, exit statuses, test counts, relevant commit, platform/tool versions, manual steps, skipped tests and blockers. A fixture pass is not a hardware pass. Release requires clean-machine setup, security review and validated supported matrix.

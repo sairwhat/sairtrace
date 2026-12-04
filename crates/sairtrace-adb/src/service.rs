@@ -5,11 +5,13 @@ use std::{
         Arc, Mutex, TryLockError,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use sairtrace_core::application::{
-    AndroidUser, AndroidUserId, ApplicationInventory, ApplicationInventoryService,
-    ApplicationUsersSnapshot,
+    AndroidUser, AndroidUserId, ApplicationApkMetadata, ApplicationIconMetadata,
+    ApplicationIconState, ApplicationInventory, ApplicationInventoryService,
+    ApplicationMetadataService, ApplicationUsersSnapshot, LocalizedApplicationLabel, Observation,
 };
 use sairtrace_core::device::{
     AdbToolStatus, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
@@ -21,15 +23,23 @@ use crate::{
     discovery::{AdbExecutable, SdkRoot, default_sdk_roots, locate_adb},
     inventory::{
         combine_packages, parse_launcher_packages, parse_package_dump, parse_package_list,
-        parse_users,
+        parse_users, valid_package_id,
     },
     process::{AdbOperation, ProcessExecutor, SystemProcessExecutor},
 };
+
+use sairtrace_apk::{ApkAnalysis, ApkAnalyzer};
 
 const MAX_DEVICES: usize = 64;
 const MAX_SERIAL_BYTES: usize = 128;
 const MAX_TRANSPORT_ID_BYTES: usize = 20;
 const MAX_METADATA_BYTES: usize = 128;
+const MAX_APK_PATHS: usize = 16;
+const MAX_APK_TRANSFER_BYTES: usize = 128 * 1024 * 1024;
+const MAX_APK_CACHE_ENTRIES: usize = 64;
+const MAX_APK_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const APK_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const APK_METADATA_TIMEOUT: Duration = Duration::from_secs(180);
 const METADATA_PROPERTIES: [(&str, MetadataKey); 4] = [
     ("ro.product.manufacturer", MetadataKey::Manufacturer),
     ("ro.product.model", MetadataKey::Model),
@@ -37,12 +47,77 @@ const METADATA_PROPERTIES: [(&str, MetadataKey); 4] = [
     ("ro.build.version.sdk", MetadataKey::ApiLevel),
 ];
 
+fn cancellation_error(cancellation: &CancellationToken) -> DeviceError {
+    DeviceError::new(if cancellation.is_timed_out() {
+        DeviceErrorCode::TimedOut
+    } else {
+        DeviceErrorCode::Cancelled
+    })
+}
+
+fn next_apk_transfer_total(current: usize, next: usize) -> Result<usize, DeviceError> {
+    current
+        .checked_add(next)
+        .filter(|total| *total <= MAX_APK_TRANSFER_BYTES)
+        .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkLimitExceeded))
+}
+
 pub struct AdbDeviceService {
     sdk_roots: Result<Vec<SdkRoot>, DeviceError>,
     executor: Arc<dyn ProcessExecutor>,
     operation_gate: Mutex<()>,
     catalog: Mutex<CatalogState>,
+    inventory_snapshots: Mutex<HashMap<InventorySnapshotKey, HashMap<String, PackageIdentity>>>,
+    metadata_cache: Mutex<HashMap<MetadataCacheKey, CachedMetadata>>,
+    apk_analyzer: Arc<dyn ApkInspector>,
     next_device_id: AtomicU64,
+}
+
+pub(crate) trait ApkInspector: Send + Sync {
+    fn analyze_apk(
+        &self,
+        apk: &[u8],
+        expected_package_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApkAnalysis, DeviceError>;
+}
+
+impl ApkInspector for ApkAnalyzer {
+    fn analyze_apk(
+        &self,
+        apk: &[u8],
+        expected_package_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApkAnalysis, DeviceError> {
+        ApkAnalyzer::analyze_apk(self, apk, expected_package_id, cancellation)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct InventorySnapshotKey {
+    device_id: u64,
+    revision: u64,
+    user_id: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PackageIdentity {
+    version_code: Option<u64>,
+    last_update_time: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MetadataCacheKey {
+    inventory: InventorySnapshotKey,
+    package_id: String,
+    identity: PackageIdentity,
+}
+
+struct CachedMetadata {
+    value: ApplicationApkMetadata,
+    expires_at: Instant,
+    last_used: Instant,
+    size: usize,
 }
 
 impl Default for AdbDeviceService {
@@ -60,11 +135,22 @@ impl AdbDeviceService {
         sdk_roots: Result<Vec<SdkRoot>, DeviceError>,
         executor: Arc<dyn ProcessExecutor>,
     ) -> Self {
+        Self::with_services(sdk_roots, executor, Arc::new(ApkAnalyzer::new()))
+    }
+
+    pub(crate) fn with_services(
+        sdk_roots: Result<Vec<SdkRoot>, DeviceError>,
+        executor: Arc<dyn ProcessExecutor>,
+        apk_analyzer: Arc<dyn ApkInspector>,
+    ) -> Self {
         Self {
             sdk_roots,
             executor,
             operation_gate: Mutex::new(()),
             catalog: Mutex::new(CatalogState::default()),
+            inventory_snapshots: Mutex::new(HashMap::new()),
+            metadata_cache: Mutex::new(HashMap::new()),
+            apk_analyzer,
             next_device_id: AtomicU64::new(1),
         }
     }
@@ -82,7 +168,7 @@ impl AdbDeviceService {
         cancellation: &CancellationToken,
     ) -> Result<(AdbExecutable, AdbToolStatus), DeviceError> {
         if cancellation.is_cancelled() {
-            return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+            return Err(cancellation_error(cancellation));
         }
         let roots = self.sdk_roots.as_ref().map_err(|error| *error)?;
         let executable = locate_adb(roots)?;
@@ -179,6 +265,7 @@ impl AdbDeviceService {
                 .checked_add(1)
                 .ok_or_else(|| DeviceError::new(DeviceErrorCode::Internal))?;
             catalog.selected = None;
+            self.clear_apk_state();
         }
         catalog.devices = devices;
 
@@ -210,12 +297,75 @@ impl AdbDeviceService {
             catalog.selected = None;
             catalog.revision = catalog.revision.saturating_add(1);
         }
+        self.clear_apk_state();
     }
 
     fn invalidate_selection(&self) {
         if let Ok(mut catalog) = self.catalog.lock() {
             catalog.selected = None;
         }
+        self.clear_apk_state();
+    }
+
+    fn clear_apk_state(&self) {
+        if let Ok(mut snapshots) = self.inventory_snapshots.lock() {
+            snapshots.clear();
+        }
+        if let Ok(mut cache) = self.metadata_cache.lock() {
+            cache.clear();
+        }
+    }
+
+    fn remember_inventory(&self, inventory: &ApplicationInventory) -> Result<(), DeviceError> {
+        let key = InventorySnapshotKey {
+            device_id: inventory.device_id.raw(),
+            revision: inventory.session_revision,
+            user_id: inventory.user.id.raw(),
+        };
+        let identities = inventory
+            .applications
+            .iter()
+            .map(|application| {
+                let version_code = match application.version_code {
+                    Observation::Available(value) => Some(value),
+                    _ => None,
+                };
+                let last_update_time = match &application.last_update_time {
+                    Observation::Available(value) => Some(value.clone()),
+                    _ => None,
+                };
+                (
+                    application.package_id.clone(),
+                    PackageIdentity {
+                        version_code,
+                        last_update_time,
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+
+        let mut snapshots = self
+            .inventory_snapshots
+            .lock()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+        snapshots.retain(|snapshot, _| {
+            snapshot.device_id == key.device_id && snapshot.revision == key.revision
+        });
+        snapshots.insert(key.clone(), identities.clone());
+        drop(snapshots);
+        self.metadata_cache
+            .lock()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+            .retain(|cache_key, _| {
+                if cache_key.inventory.device_id != key.device_id
+                    || cache_key.inventory.revision != key.revision
+                    || cache_key.inventory.user_id != key.user_id
+                {
+                    return false;
+                }
+                identities.get(&cache_key.package_id) == Some(&cache_key.identity)
+            });
+        Ok(())
     }
 
     fn read_metadata_field(
@@ -228,7 +378,7 @@ impl AdbDeviceService {
         cancellation: &CancellationToken,
     ) -> Result<MetadataField, DeviceError> {
         if cancellation.is_cancelled() {
-            return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+            return Err(cancellation_error(cancellation));
         }
         let output = self.executor.run(
             executable,
@@ -301,6 +451,7 @@ impl DeviceService for AdbDeviceService {
 
         let session = DeviceSession::new(id, revision, true);
         catalog.selected = Some(session.clone());
+        self.clear_apk_state();
         Ok(session)
     }
 
@@ -310,6 +461,7 @@ impl DeviceService for AdbDeviceService {
             .lock()
             .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
         catalog.selected = None;
+        self.clear_apk_state();
         Ok(())
     }
 
@@ -392,7 +544,7 @@ impl AdbDeviceService {
         let mut fields = Vec::with_capacity(METADATA_PROPERTIES.len());
         for (property, key) in METADATA_PROPERTIES {
             if cancellation.is_cancelled() {
-                return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+                return Err(cancellation_error(cancellation));
             }
             fields.push((
                 key,
@@ -460,7 +612,7 @@ impl AdbDeviceService {
         DeviceError,
     > {
         if cancellation.is_cancelled() {
-            return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+            return Err(cancellation_error(cancellation));
         }
         let (session, serial, transport_id) = {
             let catalog = self
@@ -513,7 +665,7 @@ impl AdbDeviceService {
         cancellation: &CancellationToken,
     ) -> Result<(), DeviceError> {
         if cancellation.is_cancelled() {
-            return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+            return Err(cancellation_error(cancellation));
         }
         let current_devices = self.read_device_list(executable, cancellation)?;
         let still_connected = current_devices.iter().any(|device| {
@@ -619,14 +771,265 @@ impl AdbDeviceService {
         )?;
         let (applications, completeness, issues) =
             combine_packages(packages, details.as_ref(), launchers.as_ref());
-        Ok(ApplicationInventory {
+        let inventory = ApplicationInventory {
             device_id: session.device_id,
             session_revision: session.revision,
             user,
             applications,
             completeness,
             issues,
-        })
+        };
+        self.remember_inventory(&inventory)?;
+        Ok(inventory)
+    }
+
+    fn cached_package_identity(
+        &self,
+        session: &DeviceSession,
+        user_id: AndroidUserId,
+        package_id: &str,
+    ) -> Result<PackageIdentity, DeviceError> {
+        let key = InventorySnapshotKey {
+            device_id: session.device_id.raw(),
+            revision: session.revision,
+            user_id: user_id.raw(),
+        };
+        self.inventory_snapshots
+            .lock()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+            .get(&key)
+            .and_then(|snapshot| snapshot.get(package_id))
+            .cloned()
+            .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApplicationNotInInventory))
+    }
+
+    fn cached_metadata(
+        &self,
+        key: &MetadataCacheKey,
+    ) -> Result<Option<ApplicationApkMetadata>, DeviceError> {
+        let now = Instant::now();
+        let mut cache = self
+            .metadata_cache
+            .lock()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+        cache.retain(|_, value| value.expires_at > now);
+        if let Some(entry) = cache.get_mut(key) {
+            entry.last_used = now;
+            return Ok(Some(entry.value.clone()));
+        }
+        Ok(None)
+    }
+
+    fn cache_metadata(
+        &self,
+        key: MetadataCacheKey,
+        metadata: ApplicationApkMetadata,
+    ) -> Result<(), DeviceError> {
+        let size = metadata_size(&metadata);
+        if size > MAX_APK_CACHE_BYTES {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let mut cache = self
+            .metadata_cache
+            .lock()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+        cache.retain(|_, value| value.expires_at > now);
+        while cache.len() >= MAX_APK_CACHE_ENTRIES
+            || cache
+                .values()
+                .map(|entry| entry.size)
+                .sum::<usize>()
+                .saturating_add(size)
+                > MAX_APK_CACHE_BYTES
+        {
+            let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            cache.remove(&oldest);
+        }
+        cache.insert(
+            key,
+            CachedMetadata {
+                value: metadata,
+                expires_at: now + APK_CACHE_TTL,
+                last_used: now,
+                size,
+            },
+        );
+        Ok(())
+    }
+
+    fn read_metadata_inner(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        locale: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplicationApkMetadata, DeviceError> {
+        let operation_cancellation = cancellation.with_timeout(APK_METADATA_TIMEOUT);
+        let cancellation = &operation_cancellation;
+        if !valid_package_id(package_id) {
+            return Err(DeviceError::new(DeviceErrorCode::InvalidPackageId));
+        }
+        if !valid_requested_locale(locale) {
+            return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        }
+        let (session, serial, transport_id, executable) =
+            self.selected_inventory_target(cancellation)?;
+        let users =
+            self.read_users_for_target(&executable.path, &serial, &transport_id, cancellation)?;
+        if !users.iter().any(|user| user.id == user_id) {
+            return Err(DeviceError::new(DeviceErrorCode::UserNotAvailable));
+        }
+        let identity = self.cached_package_identity(&session, user_id, package_id)?;
+        let inventory_key = InventorySnapshotKey {
+            device_id: session.device_id.raw(),
+            revision: session.revision,
+            user_id: user_id.raw(),
+        };
+        let cache_key = MetadataCacheKey {
+            inventory: inventory_key,
+            package_id: package_id.to_owned(),
+            identity,
+        };
+        if let Some(mut cached) = self.cached_metadata(&cache_key)? {
+            cached.selected_locale =
+                select_label_locale(&cached.labels, locale).unwrap_or_else(|| locale.to_owned());
+            self.verify_inventory_session(
+                &executable.path,
+                &session,
+                &serial,
+                &transport_id,
+                cancellation,
+            )?;
+            return Ok(cached);
+        }
+
+        let paths_output = self.executor.run(
+            &executable.path,
+            AdbOperation::ResolveApkPaths {
+                serial: serial.as_str(),
+                transport_id: transport_id.as_str(),
+                user_id: user_id.raw(),
+                package_id,
+            },
+            cancellation,
+        )?;
+        if !paths_output.success {
+            return Err(DeviceError::new(DeviceErrorCode::ApkNotAccessible));
+        }
+        let paths = parse_apk_paths(&paths_output.stdout)?;
+        let mut labels = HashMap::<String, LocalizedApplicationLabel>::new();
+        let mut base_manifest = None;
+        let mut icon = ApplicationIconMetadata {
+            state: ApplicationIconState::Missing,
+            adaptive: false,
+            data_url: None,
+        };
+        let mut signing_certificates = Observation::Unknown;
+        let mut base_fingerprints = None;
+        let mut split_names = Vec::new();
+        let mut transferred_bytes = 0usize;
+
+        for (index, path) in paths.iter().enumerate() {
+            if cancellation.is_cancelled() {
+                return Err(cancellation_error(cancellation));
+            }
+            let apk_output = self.executor.run(
+                &executable.path,
+                AdbOperation::ReadApk {
+                    serial: serial.as_str(),
+                    transport_id: transport_id.as_str(),
+                    path,
+                },
+                cancellation,
+            )?;
+            if !apk_output.success {
+                return Err(DeviceError::new(DeviceErrorCode::ApkNotAccessible));
+            }
+            if apk_output.stdout.len() > 64 * 1024 * 1024 {
+                return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+            }
+            transferred_bytes =
+                next_apk_transfer_total(transferred_bytes, apk_output.stdout.len())?;
+            let analysis =
+                self.apk_analyzer
+                    .analyze_apk(&apk_output.stdout, package_id, cancellation)?;
+            if cancellation.is_cancelled() {
+                return Err(cancellation_error(cancellation));
+            }
+            if index == 0 {
+                base_manifest = Some(analysis.manifest.clone());
+                signing_certificates = analysis.signing_certificates.clone();
+                base_fingerprints = signer_fingerprints(&analysis.signing_certificates);
+            } else {
+                if let Some(name) = analysis.manifest.split_names.first() {
+                    split_names.push(name.clone());
+                }
+                if let (Some(expected), Some(actual)) = (
+                    base_fingerprints.as_ref(),
+                    signer_fingerprints(&analysis.signing_certificates),
+                ) && expected != &actual
+                {
+                    signing_certificates = Observation::Unknown;
+                }
+            }
+            for label in analysis.labels {
+                labels.entry(label.locale.clone()).or_insert(label);
+            }
+            if matches!(
+                icon.state,
+                ApplicationIconState::Missing
+                    | ApplicationIconState::Unknown
+                    | ApplicationIconState::Unsupported
+            ) && matches!(
+                analysis.icon.state,
+                ApplicationIconState::Available | ApplicationIconState::FullyTransparent
+            ) {
+                icon = analysis.icon;
+            }
+        }
+        self.verify_inventory_session(
+            &executable.path,
+            &session,
+            &serial,
+            &transport_id,
+            cancellation,
+        )?;
+
+        let mut manifest =
+            base_manifest.ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
+        if let (Some(expected), Observation::Available(actual)) =
+            (cache_key.identity.version_code, &manifest.version_code)
+            && expected != *actual
+        {
+            return Err(DeviceError::new(DeviceErrorCode::ApplicationInventoryStale));
+        }
+        split_names.sort();
+        split_names.dedup();
+        manifest.split_names = split_names;
+        let mut labels = labels.into_values().collect::<Vec<_>>();
+        labels.sort_by(|left, right| left.locale.cmp(&right.locale));
+        let selected_locale =
+            select_label_locale(&labels, locale).unwrap_or_else(|| locale.to_owned());
+        let metadata = ApplicationApkMetadata {
+            device_id: session.device_id,
+            session_revision: session.revision,
+            user_id,
+            package_id: package_id.to_owned(),
+            selected_locale,
+            labels,
+            icon,
+            manifest,
+            signing_certificates,
+        };
+        self.cache_metadata(cache_key, metadata.clone())?;
+        Ok(metadata)
     }
 }
 
@@ -637,7 +1040,7 @@ fn parse_optional_output<T>(
     cancellation: &CancellationToken,
 ) -> Result<Option<T>, DeviceError> {
     if cancellation.is_cancelled() {
-        return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+        return Err(cancellation_error(cancellation));
     }
     match output {
         Ok(output) if output.success => Ok(parse(&output.stdout, user_id).ok()),
@@ -714,6 +1117,179 @@ impl ApplicationInventoryService for AdbDeviceService {
             }
         }
     }
+}
+
+impl ApplicationMetadataService for AdbDeviceService {
+    fn read_application_metadata(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        locale: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplicationApkMetadata, DeviceError> {
+        let _operation = self.lock_operation()?;
+        let result = self.read_metadata_inner(user_id, package_id, locale, cancellation);
+        if result.as_ref().is_err_and(|error| {
+            matches!(
+                error.code,
+                DeviceErrorCode::SelectionExpired | DeviceErrorCode::DeviceNotReady
+            )
+        }) {
+            self.invalidate_selection();
+        }
+        result
+    }
+}
+
+fn parse_apk_paths(bytes: &[u8]) -> Result<Vec<String>, DeviceError> {
+    let output = std::str::from_utf8(bytes)
+        .map_err(|_| DeviceError::new(DeviceErrorCode::MalformedResponse))?;
+    let mut paths = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let path = line
+            .strip_prefix("package:")
+            .ok_or_else(|| DeviceError::new(DeviceErrorCode::MalformedResponse))?;
+        if !valid_remote_apk_path(path) || paths.iter().any(|existing| existing == path) {
+            return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        }
+        paths.push(path.to_owned());
+        if paths.len() > MAX_APK_PATHS {
+            return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+        }
+    }
+    if paths.is_empty() {
+        return Err(DeviceError::new(DeviceErrorCode::ApplicationNotInInventory));
+    }
+    if paths.len() > 1 {
+        let base_path = paths
+            .first()
+            .filter(|path| path.ends_with("/base.apk"))
+            .ok_or_else(|| DeviceError::new(DeviceErrorCode::MalformedResponse))?;
+        let base_parent = base_path.rsplit_once('/').map(|(parent, _)| parent);
+        if paths.iter().skip(1).any(|path| {
+            path.rsplit_once('/').map(|(parent, _)| parent) != base_parent
+                || path.ends_with("/base.apk")
+        }) {
+            return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        }
+    }
+    Ok(paths)
+}
+
+fn valid_remote_apk_path(path: &str) -> bool {
+    const ROOTS: [&str; 11] = [
+        "/mnt/expand/",
+        "/data/app/",
+        "/system/app/",
+        "/system/priv-app/",
+        "/product/app/",
+        "/product/priv-app/",
+        "/vendor/app/",
+        "/vendor/priv-app/",
+        "/odm/app/",
+        "/system_ext/app/",
+        "/system_ext/priv-app/",
+    ];
+    path.len() <= 1024
+        && ROOTS.iter().any(|root| path.starts_with(root))
+        && path.ends_with(".apk")
+        && !path.contains("..")
+        && !path.contains("//")
+        && !path.contains('\\')
+        && path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._=~+-".contains(&byte))
+        && path.strip_prefix('/').is_some_and(|path| {
+            path.split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..")
+        })
+}
+
+fn valid_requested_locale(locale: &str) -> bool {
+    if locale.is_empty() {
+        return true;
+    }
+    if locale.len() > 40 {
+        return false;
+    }
+    let mut parts = locale.split(['-', '_']);
+    let Some(language) = parts.next() else {
+        return false;
+    };
+    (2..=8).contains(&language.len())
+        && language.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && parts.all(|part| {
+            !part.is_empty()
+                && part.len() <= 8
+                && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+}
+
+fn select_label_locale(labels: &[LocalizedApplicationLabel], requested: &str) -> Option<String> {
+    let normalized = normalize_locale(requested);
+    labels
+        .iter()
+        .find(|label| normalize_locale(&label.locale) == normalized)
+        .or_else(|| {
+            let language = normalized.split('-').next().unwrap_or_default();
+            labels
+                .iter()
+                .find(|label| normalize_locale(&label.locale).split('-').next() == Some(language))
+        })
+        .or_else(|| labels.iter().find(|label| label.locale.is_empty()))
+        .or_else(|| labels.first())
+        .map(|label| label.locale.clone())
+}
+
+fn normalize_locale(locale: &str) -> String {
+    locale
+        .replace("-r", "-")
+        .replace('_', "-")
+        .to_ascii_lowercase()
+}
+
+fn signer_fingerprints(
+    certificates: &Observation<Vec<sairtrace_core::application::SigningCertificateMetadata>>,
+) -> Option<Vec<String>> {
+    let Observation::Available(certificates) = certificates else {
+        return None;
+    };
+    let mut fingerprints = certificates
+        .iter()
+        .map(|certificate| certificate.sha256_fingerprint.clone())
+        .collect::<Vec<_>>();
+    fingerprints.sort();
+    fingerprints.dedup();
+    Some(fingerprints)
+}
+
+fn metadata_size(metadata: &ApplicationApkMetadata) -> usize {
+    let mut size = metadata.package_id.len()
+        + metadata.selected_locale.len()
+        + metadata.icon.data_url.as_ref().map_or(0, String::len);
+    for label in &metadata.labels {
+        size = size
+            .saturating_add(label.locale.len())
+            .saturating_add(label.value.as_ref().map_or(0, String::len));
+    }
+    for split in &metadata.manifest.split_names {
+        size = size.saturating_add(split.len());
+    }
+    if let Observation::Available(certificates) = &metadata.signing_certificates {
+        for certificate in certificates {
+            size = size
+                .saturating_add(certificate.subject.len())
+                .saturating_add(certificate.issuer.len())
+                .saturating_add(certificate.valid_from.len())
+                .saturating_add(certificate.valid_until.len())
+                .saturating_add(certificate.sha256_fingerprint.len());
+        }
+    }
+    size
 }
 
 #[derive(Default)]
@@ -965,4 +1541,62 @@ fn take_metadata(
         .position(|(field_key, _)| *field_key == key)
         .ok_or_else(|| DeviceError::new(DeviceErrorCode::Internal))?;
     Ok(fields.swap_remove(index).1)
+}
+
+#[cfg(test)]
+mod apk_path_tests {
+    use super::{
+        MAX_APK_TRANSFER_BYTES, next_apk_transfer_total, parse_apk_paths, valid_remote_apk_path,
+    };
+    use sairtrace_core::device::DeviceErrorCode;
+
+    #[test]
+    fn split_apk_paths_must_be_siblings_of_one_base_archive() {
+        let paths = parse_apk_paths(
+            b"package:/data/app/~~safe/com.example.app/base.apk\npackage:/data/app/~~safe/com.example.app/split_config.en.apk\npackage:/data/app/~~safe/com.example.app/split_config.arm64_v8a.apk\n",
+        )
+        .expect("valid base and configuration splits");
+        assert_eq!(paths.len(), 3);
+
+        assert_eq!(
+            parse_apk_paths(
+                b"package:/data/app/~~safe/com.example.app/base.apk\npackage:/data/app/~~other/com.example.app/split_config.en.apk\n"
+            )
+            .expect_err("split path from another package directory")
+            .code,
+            DeviceErrorCode::MalformedResponse
+        );
+        assert_eq!(
+            parse_apk_paths(
+                b"package:/data/app/~~safe/com.example.app/split_config.en.apk\npackage:/data/app/~~safe/com.example.app/base.apk\n"
+            )
+            .expect_err("the base APK must be first")
+            .code,
+            DeviceErrorCode::MalformedResponse
+        );
+    }
+
+    #[test]
+    fn adopted_storage_paths_are_narrowly_allowed_and_shell_metacharacters_rejected() {
+        assert!(valid_remote_apk_path(
+            "/mnt/expand/01234567-89ab-cdef-0123-456789abcdef/app/~~safe/com.example.app/base.apk"
+        ));
+        assert!(!valid_remote_apk_path(
+            "/data/app/~~safe/com.example.app/base.apk;id"
+        ));
+    }
+
+    #[test]
+    fn total_split_transfer_has_a_fixed_aggregate_cap() {
+        assert_eq!(
+            next_apk_transfer_total(MAX_APK_TRANSFER_BYTES - 10, 10).unwrap(),
+            MAX_APK_TRANSFER_BYTES
+        );
+        assert_eq!(
+            next_apk_transfer_total(MAX_APK_TRANSFER_BYTES - 10, 11)
+                .expect_err("aggregate byte cap")
+                .code,
+            DeviceErrorCode::ApkLimitExceeded
+        );
+    }
 }

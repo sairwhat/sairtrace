@@ -122,3 +122,86 @@ pub trait ApplicationInventoryService: Send + Sync {
         cancellation: &CancellationToken,
     ) -> Result<ApplicationInventory, DeviceError>;
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplicationLabelState {
+    Available,
+    Missing,
+    Blank,
+    WhitespaceOnly,
+    Unavailable,
+    Unsupported,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalizedApplicationLabel {
+    /// Empty string represents the Android default locale.
+    pub locale: String,
+    pub state: ApplicationLabelState,
+    /// Kept only when the AAPT2 response contains a label. Rendered as plain text.
+    pub value: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplicationIconState {
+    Available,
+    Missing,
+    FullyTransparent,
+    Unavailable,
+    Unsupported,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplicationIconMetadata {
+    pub state: ApplicationIconState,
+    pub adaptive: bool,
+    /// A bounded PNG data URL generated locally from a decoded raster image.
+    pub data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplicationManifestMetadata {
+    pub package_id: Observation<String>,
+    pub version_name: Observation<String>,
+    pub version_code: Observation<u64>,
+    pub minimum_sdk: Observation<u32>,
+    pub target_sdk: Observation<u32>,
+    pub split_names: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SigningCertificateMetadata {
+    pub scheme: String,
+    pub subject: String,
+    pub issuer: String,
+    pub valid_from: String,
+    pub valid_until: String,
+    pub sha256_fingerprint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplicationApkMetadata {
+    pub device_id: DeviceId,
+    pub session_revision: u64,
+    pub user_id: AndroidUserId,
+    pub package_id: String,
+    pub selected_locale: String,
+    pub labels: Vec<LocalizedApplicationLabel>,
+    pub icon: ApplicationIconMetadata,
+    pub manifest: ApplicationManifestMetadata,
+    /// Certificate fields are descriptive. Their presence does not imply that
+    /// the APK signature was cryptographically verified or trusted.
+    pub signing_certificates: Observation<Vec<SigningCertificateMetadata>>,
+}
+
+pub trait ApplicationMetadataService: Send + Sync {
+    fn read_application_metadata(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        locale: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplicationApkMetadata, DeviceError>;
+}

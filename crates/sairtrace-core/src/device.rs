@@ -2,27 +2,71 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
-pub struct CancellationToken(Arc<AtomicBool>);
+pub struct CancellationToken {
+    cancelled: Arc<AtomicBool>,
+    deadline: Option<Instant>,
+}
 
 impl CancellationToken {
     pub fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(false)))
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            deadline: None,
+        }
+    }
+
+    /// Creates a child token that shares explicit cancellation with its parent
+    /// while imposing an operation-local deadline.
+    pub fn with_timeout(&self, timeout: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            cancelled: Arc::clone(&self.cancelled),
+            deadline: Some(now.checked_add(timeout).unwrap_or(now)),
+        }
     }
 
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.cancelled.store(true, Ordering::SeqCst);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.cancelled.load(Ordering::SeqCst) || self.is_timed_out()
+    }
+
+    pub fn is_timed_out(&self) -> bool {
+        !self.cancelled.load(Ordering::SeqCst)
+            && self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
     }
 }
 
 impl Default for CancellationToken {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::CancellationToken;
+    use std::time::Duration;
+
+    #[test]
+    fn child_deadline_is_local_and_explicit_cancellation_is_shared() {
+        let parent = CancellationToken::new();
+        let child = parent.with_timeout(Duration::ZERO);
+
+        assert!(child.is_cancelled());
+        assert!(child.is_timed_out());
+        assert!(!parent.is_cancelled());
+
+        parent.cancel();
+        assert!(child.is_cancelled());
+        assert!(!child.is_timed_out());
     }
 }
 
@@ -140,6 +184,14 @@ pub enum DeviceErrorCode {
     AuthorizationRequired,
     UserNotAvailable,
     InventoryLimitExceeded,
+    ApkToolsNotFound,
+    InvalidPackageId,
+    ApplicationNotInInventory,
+    ApplicationInventoryStale,
+    ApkNotAccessible,
+    ApkMalformed,
+    ApkLimitExceeded,
+    BuildToolFailed,
     Busy,
     InvalidOperationId,
     Internal,
@@ -204,6 +256,30 @@ impl DeviceError {
             }
             DeviceErrorCode::InventoryLimitExceeded => {
                 "This profile has more applications than SairTrace can safely process in one inventory. No partial list was shown."
+            }
+            DeviceErrorCode::ApkToolsNotFound => {
+                "Android SDK Build-Tools with AAPT2 were not found. Install Build-Tools using Android Studio SDK Manager, then retry application details."
+            }
+            DeviceErrorCode::InvalidPackageId => {
+                "This package identifier cannot be used for safe APK inspection. Refresh the application inventory."
+            }
+            DeviceErrorCode::ApplicationNotInInventory => {
+                "This package is no longer present in the selected profile inventory. Refresh and select it again."
+            }
+            DeviceErrorCode::ApplicationInventoryStale => {
+                "This package changed since the inventory was loaded. Refresh the inventory before requesting APK details."
+            }
+            DeviceErrorCode::ApkNotAccessible => {
+                "The selected profile's APK files are not readable through this authorized ADB session."
+            }
+            DeviceErrorCode::ApkMalformed => {
+                "APK metadata could not be read safely. No APK content was executed or installed."
+            }
+            DeviceErrorCode::ApkLimitExceeded => {
+                "This APK set exceeds SairTrace's safe size or resource limits."
+            }
+            DeviceErrorCode::BuildToolFailed => {
+                "AAPT2 could not inspect this APK set. Check the Android SDK Build-Tools installation."
             }
             DeviceErrorCode::Busy => {
                 "Another ADB request is already running. Wait or cancel it first."

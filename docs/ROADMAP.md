@@ -61,11 +61,11 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 4 record
 
-- Phase / branch / commit: 4 APK Metadata and Resource Extraction / `feature/phase-4-apk-metadata` / pending.
+- Phase / branch / commit: 4 APK Metadata and Resource Extraction / `feature/phase-4-apk-metadata` / implementation and verification commits pending.
 - Authorization (date and scope): Owner authorized Phase 4 on 2026-12-04 for local, read-only APK label/icon/resource/manifest/signer inspection, bounded caching, inventory UI integration, automated tests and verification on the authorized Galaxy A71. Threat scoring, permission changes and application removal remain out of scope. Phase 5 is not authorized.
-- Implementation status: In progress; not approved for merge.
-- Checks and evidence: Pending; see [TESTING](TESTING.md).
-- Limitations / unresolved decisions: Tool availability, dependency/license review, SDK terms, device behavior and resource limits are under investigation. Do not accept SDK terms or select a project license on the owner's behalf.
+- Implementation status: Implemented on the feature branch and locally verified; real-device verification and manual Phase 4 acceptance are pending. Not approved for merge.
+- Checks and evidence: `cargo fmt --all -- --check`, 59 workspace Rust tests, Clippy with warnings denied, the unchanged 22-test frontend check, and incremental Tauri debug build are recorded in [TESTING](TESTING.md). A separate launch probe encountered an existing WebView2 resource lock; no GitHub Actions run was triggered.
+- Limitations / unresolved decisions: The host has Platform-Tools but no SDK Build-Tools/AAPT2; the latest `adb devices -l` listed no transports. No phone APK was read and actual Galaxy A71 labels, icons, resource tables, split packages, and signer fields remain unverified. The isolated second-instance startup probe was blocked by WebView2 reporting an existing resource in use while a SairTrace process was already running; that process was left untouched. Direct dependency license expressions were checked, while transitive notices/provenance and SDK redistribution terms remain distribution decisions. Do not accept SDK terms or select a project license on the owner's behalf.
 - Owner acceptance (date and scope): Pending.
 
 ## Phase record template

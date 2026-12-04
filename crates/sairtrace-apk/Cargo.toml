@@ -1,0 +1,14 @@
+[package]
+name = "sairtrace-apk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+apk-info-zip = "=1.1.1"
+base64 = "=0.23.1"
+image = { version = "=0.25.10", default-features = false, features = ["png", "webp"] }
+resvg = { version = "=0.50.0", default-features = false }
+sairtrace-core = { path = "../sairtrace-core" }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }

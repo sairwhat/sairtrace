@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   listApplicationUsers,
   readApplicationInventory,
+  readApplicationMetadata,
   type AndroidUser,
+  type ApplicationApkMetadata,
   type ApplicationInventory,
   type ApplicationKind,
   type InstalledApplication,
@@ -13,7 +15,7 @@ import { StatePanel } from "./StatePanel";
 
 const PAGE_SIZE = 100;
 
-type BusyState = "profiles" | "inventory" | null;
+type BusyState = "profiles" | "inventory" | "metadata" | null;
 type KindFilter = "all" | ApplicationKind;
 type LauncherFilter = "all" | LauncherVisibility;
 
@@ -31,7 +33,11 @@ export function ApplicationInventoryPanel({
   const [users, setUsers] = useState<AndroidUser[]>([]);
   const [userId, setUserId] = useState<number | null>(null);
   const [inventory, setInventory] = useState<ApplicationInventory | null>(null);
+  const [apkMetadata, setApkMetadata] = useState<ApplicationApkMetadata | null>(null);
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
+  const metadataTarget = `${sessionKey}:${userId ?? "none"}:${selectedPackageId ?? "none"}`;
+  const metadataTargetRef = useRef(metadataTarget);
+  metadataTargetRef.current = metadataTarget;
   const [busy, setBusy] = useState<BusyState>(null);
   const [error, setError] = useState<DeviceApiError | null>(null);
   const [search, setSearch] = useState("");
@@ -39,6 +45,8 @@ export function ApplicationInventoryPanel({
   const [launcherFilter, setLauncherFilter] = useState<LauncherFilter>("all");
   const [sortOrder, setSortOrder] = useState<"packageIdAsc" | "packageIdDesc">("packageIdAsc");
   const [page, setPage] = useState(0);
+  const busyStateRef = useRef<BusyState>(busy);
+  busyStateRef.current = busy;
   const activeOperation = useRef<string | null>(null);
   const busyRef = useRef(false);
   const sequence = useRef(0);
@@ -63,6 +71,7 @@ export function ApplicationInventoryPanel({
         setError(new DeviceApiError("selectionExpired", "The selected device connection changed. Select it again."));
         setUsers([]);
         setInventory(null);
+        setApkMetadata(null);
         return;
       }
       setUsers(snapshot.users);
@@ -70,11 +79,13 @@ export function ApplicationInventoryPanel({
         current !== null && snapshot.users.some((user) => user.id === current) ? current : null,
       );
       setInventory(null);
+      setApkMetadata(null);
       setSelectedPackageId(null);
     } catch (cause) {
       if (sessionKeyRef.current === requestSession) {
         setUsers([]);
         setInventory(null);
+        setApkMetadata(null);
         setError(toDeviceApiError(cause));
       }
     } finally {
@@ -93,6 +104,7 @@ export function ApplicationInventoryPanel({
     setUsers([]);
     setUserId(null);
     setInventory(null);
+    setApkMetadata(null);
     setSelectedPackageId(null);
     setError(null);
     setPage(0);
@@ -113,6 +125,7 @@ export function ApplicationInventoryPanel({
     setBusy("inventory");
     setError(null);
     setInventory(null);
+    setApkMetadata(null);
     setSelectedPackageId(null);
     setPage(0);
     const requestSession = sessionKey;
@@ -152,11 +165,68 @@ export function ApplicationInventoryPanel({
     }
   };
 
+  const loadApkMetadata = async () => {
+    if (!hasSelectedSession || userId === null || !selectedApplication || busyRef.current) return;
+    busyRef.current = true;
+    setBusy("metadata");
+    setError(null);
+    setApkMetadata(null);
+    const requestSession = sessionKey;
+    const requestUserId = userId;
+    const requestPackageId = selectedApplication.packageId;
+    const requestTarget = `${requestSession}:${requestUserId}:${requestPackageId}`;
+    const operationId = makeOperationId();
+    activeOperation.current = operationId;
+    try {
+      const metadata = await readApplicationMetadata(
+        operationId,
+        requestUserId,
+        requestPackageId,
+        navigator.language || "en",
+      );
+      if (sessionKeyRef.current !== requestSession || metadataTargetRef.current !== requestTarget) return;
+      if (
+        metadata.deviceId !== deviceId ||
+        metadata.sessionRevision !== sessionRevision ||
+        metadata.userId !== requestUserId ||
+        metadata.packageId !== requestPackageId
+      ) {
+        setError(new DeviceApiError("selectionExpired", "The selected device, profile, or package changed. Select it again."));
+        return;
+      }
+      setApkMetadata(metadata);
+    } catch (cause) {
+      if (sessionKeyRef.current === requestSession && metadataTargetRef.current === requestTarget) {
+        setError(toDeviceApiError(cause));
+      }
+    } finally {
+      if (activeOperation.current === operationId) {
+        activeOperation.current = null;
+        busyRef.current = false;
+        setBusy(null);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (busyRef.current && busyStateRef.current === "metadata" && activeOperation.current) {
+      void cancelDeviceOperation(activeOperation.current).catch(() => undefined);
+    }
+    setApkMetadata(null);
+  }, [metadataTarget]);
+
   const visibleApplications = useMemo(() => {
     if (!inventory) return [];
     const normalizedQuery = search.trim().toLocaleLowerCase();
     const filtered = inventory.applications.filter((application) => {
-      if (normalizedQuery && !application.packageId.toLocaleLowerCase().includes(normalizedQuery)) return false;
+      const hasMatchingLabel =
+        application.packageId === apkMetadata?.packageId &&
+        apkMetadata.labels.some((label) => label.value?.toLocaleLowerCase().includes(normalizedQuery));
+      if (
+        normalizedQuery &&
+        !application.packageId.toLocaleLowerCase().includes(normalizedQuery) &&
+        !hasMatchingLabel
+      ) return false;
       if (kindFilter !== "all" && application.kind !== kindFilter) return false;
       if (launcherFilter !== "all" && application.launcherVisibility !== launcherFilter) return false;
       return true;
@@ -166,7 +236,7 @@ export function ApplicationInventoryPanel({
       return sortOrder === "packageIdAsc" ? order : -order;
     });
     return filtered;
-  }, [inventory, kindFilter, launcherFilter, search, sortOrder]);
+  }, [apkMetadata, inventory, kindFilter, launcherFilter, search, sortOrder]);
 
   const pageCount = Math.max(1, Math.ceil(visibleApplications.length / PAGE_SIZE));
   const pageStart = page * PAGE_SIZE;
@@ -174,7 +244,6 @@ export function ApplicationInventoryPanel({
   const selectedApplication = inventory?.applications.find(
     (application) => application.packageId === selectedPackageId,
   ) ?? null;
-
   if (!hasSelectedSession) {
     return (
       <section className="inventory-card" aria-labelledby="inventory-title">
@@ -215,6 +284,7 @@ export function ApplicationInventoryPanel({
             setUserId(Number.isInteger(nextUserId) && nextUserId !== null ? nextUserId : null);
             setInventory(null);
             setSelectedPackageId(null);
+            setApkMetadata(null);
           }}
           value={userId ?? ""}
         >
@@ -236,6 +306,9 @@ export function ApplicationInventoryPanel({
       {busy === "inventory" ? (
         <StatePanel kind="loading" title="Reading installed applications" description="The UI remains available while bounded package-manager requests run. You can cancel this request." />
       ) : null}
+      {busy === "metadata" ? (
+        <StatePanel kind="loading" title="Reading local APK resources" description="SairTrace transfers bounded APK data from the selected profile, inspects it locally, and removes each temporary copy when finished. You can cancel this request." />
+      ) : null}
 
       {inventory ? (
         <>
@@ -254,8 +327,8 @@ export function ApplicationInventoryPanel({
 
           <div className="inventory-filters" aria-label="Application inventory filters">
             <label>
-              <span>Search package ID</span>
-              <input onChange={(event) => { setSearch(event.currentTarget.value); setPage(0); }} placeholder="com.example.app" type="search" value={search} />
+              <span>Search package ID or loaded app name</span>
+              <input onChange={(event) => { setSearch(event.currentTarget.value); setPage(0); }} placeholder="package or app name" type="search" value={search} />
             </label>
             <label>
               <span>Application type</span>
@@ -303,7 +376,11 @@ export function ApplicationInventoryPanel({
                         onClick={() => setSelectedPackageId(application.packageId)}
                         type="button"
                       >
-                        <span className="application-row-id">{application.packageId}</span>
+                        <span className="application-row-id">
+                          {application.packageId === selectedPackageId && apkMetadata
+                            ? preferredLabel(apkMetadata) || application.packageId
+                            : application.packageId}
+                        </span>
                         <span className="application-row-meta">
                           <span>{kindLabel(application.kind)}</span>
                           <span>{launcherLabel(application.launcherVisibility)}</span>
@@ -318,7 +395,16 @@ export function ApplicationInventoryPanel({
                   <button className="button-secondary" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))} type="button">Next</button>
                 </div>
               </div>
-              {selectedApplication ? <ApplicationDetails application={selectedApplication} profile={inventory.user} /> : (
+              {selectedApplication ? (
+                <ApplicationDetails
+                  application={selectedApplication}
+                  profile={inventory.user}
+                  metadata={apkMetadata?.packageId === selectedApplication.packageId ? apkMetadata : null}
+                  metadataBusy={busy === "metadata"}
+                  disabled={busy !== null}
+                  onReadMetadata={() => void loadApkMetadata()}
+                />
+              ) : (
                 <StatePanel kind="empty" title="Choose an application" description="Select a package row to review its available details." />
               )}
             </div>
@@ -331,7 +417,22 @@ export function ApplicationInventoryPanel({
   );
 }
 
-function ApplicationDetails({ application, profile }: { application: InstalledApplication; profile: AndroidUser }) {
+function ApplicationDetails({
+  application,
+  profile,
+  metadata,
+  metadataBusy,
+  disabled,
+  onReadMetadata,
+}: {
+  application: InstalledApplication;
+  profile: AndroidUser;
+  metadata: ApplicationApkMetadata | null;
+  metadataBusy: boolean;
+  disabled: boolean;
+  onReadMetadata: () => void;
+}) {
+  const label = metadata ? preferredLabel(metadata) : null;
   const rows: Array<[string, ReactNode]> = [
     ["Package ID", application.packageId],
     ["Profile", profileLabel(profile)],
@@ -345,10 +446,28 @@ function ApplicationDetails({ application, profile }: { application: InstalledAp
     ["Last updated", observationLabel(application.lastUpdateTime)],
     ["Launcher activity", launcherLabel(application.launcherVisibility)],
   ];
+  if (metadata) {
+    rows.push(
+      ["APK version name", observationLabel(metadata.manifest.versionName)],
+      ["APK version code", observationLabel(metadata.manifest.versionCode)],
+      ["Minimum SDK", observationLabel(metadata.manifest.minimumSdk)],
+      ["Target SDK", observationLabel(metadata.manifest.targetSdk)],
+      ["Split APKs", metadata.manifest.splitNames.length ? metadata.manifest.splitNames.join(", ") : "Base APK only or split names unavailable"],
+    );
+  }
   return (
     <aside className="application-details" aria-labelledby="application-details-title">
       <p className="eyebrow">PACKAGE DETAILS</p>
-      <h3 id="application-details-title">{application.packageId}</h3>
+      <h3 id="application-details-title">{label || application.packageId}</h3>
+      <p className="application-detail-package">{application.packageId}</p>
+      {metadata?.icon.state === "available" && metadata.icon.dataUrl ? (
+        <img className="application-icon-preview" src={metadata.icon.dataUrl} alt={`Icon for ${label || application.packageId}`} />
+      ) : null}
+      <button className="button-secondary" disabled={disabled} onClick={onReadMetadata} type="button">
+        {metadataBusy ? "Reading APK metadata…" : metadata ? "Refresh APK metadata" : "Read APK metadata"}
+      </button>
+      <p className="application-detail-note">APK resource details require Android SDK Build-Tools with AAPT2. Install Build-Tools through Android Studio SDK Manager if unavailable. SairTrace does not install tools or accept SDK terms.</p>
+      {metadata ? <ApkResourceDetails metadata={metadata} label={label} /> : null}
       <dl className="detail-list">
         {rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
@@ -357,6 +476,75 @@ function ApplicationDetails({ application, profile }: { application: InstalledAp
       ) : null}
     </aside>
   );
+}
+
+function ApkResourceDetails({ metadata, label }: { metadata: ApplicationApkMetadata; label: string | null }) {
+  const labelState = metadata.labels.find((entry) => entry.locale === metadata.selectedLocale)?.state ?? "missing";
+  return (
+    <div className="apk-resource-details">
+      <p><strong>Application label:</strong> {label || labelStateLabel(labelState)} <span>({metadata.selectedLocale || "default locale"})</span></p>
+      {metadata.labels.some((entry) => entry.state === "blank" || entry.state === "whitespaceOnly") ? (
+        <p className="application-detail-note">At least one locale has an explicitly blank or whitespace-only label. This is a metadata observation, not a risk finding.</p>
+      ) : null}
+      <p><strong>Icon:</strong> {iconStateLabel(metadata.icon.state)}{metadata.icon.adaptive ? " · adaptive" : ""}</p>
+      {metadata.labels.length > 0 ? (
+        <details>
+          <summary>Localized labels ({metadata.labels.length})</summary>
+          <ul>
+            {metadata.labels.map((entry) => (
+              <li key={entry.locale || "default"}>
+                <span>{entry.locale || "Default"}: </span>
+                {entry.state === "available" && entry.value
+                  ? entry.value
+                  : labelStateLabel(entry.state)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : <p>No application label was found. The package identifier remains the display fallback.</p>}
+      <div>
+        <strong>Signing certificates:</strong>
+        {metadata.signingCertificates.state === "available" ? (
+          <ul>
+            {metadata.signingCertificates.value.map((certificate) => (
+              <li key={`${certificate.scheme}:${certificate.sha256Fingerprint}`}>
+                {certificate.scheme} · SHA-256 {certificate.sha256Fingerprint} · {certificate.subject || "Subject unavailable"}
+              </li>
+            ))}
+          </ul>
+        ) : <span> {observationLabel(metadata.signingCertificates)}</span>}
+        <p className="application-detail-note">Certificate fields are descriptive and do not establish signature validity or trust.</p>
+      </div>
+    </div>
+  );
+}
+
+function preferredLabel(metadata: ApplicationApkMetadata): string | null {
+  const selected = metadata.labels.find((label) => label.locale === metadata.selectedLocale);
+  const value = selected?.value;
+  return value?.trim() ? value : null;
+}
+
+function labelStateLabel(state: string): string {
+  switch (state) {
+    case "missing": return "Missing";
+    case "blank": return "Blank";
+    case "whitespaceOnly": return "Whitespace only";
+    case "unavailable": return "Unavailable";
+    case "unsupported": return "Unsupported";
+    default: return "Unknown";
+  }
+}
+
+function iconStateLabel(state: ApplicationApkMetadata["icon"]["state"]): string {
+  switch (state) {
+    case "available": return "Available";
+    case "missing": return "Missing";
+    case "fullyTransparent": return "Fully transparent";
+    case "unavailable": return "Unavailable";
+    case "unsupported": return "Unsupported format or resource";
+    case "unknown": return "Unknown";
+  }
 }
 
 function observationLabel<T>(observation: { state: string; value?: T }): ReactNode {

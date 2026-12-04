@@ -7,3 +7,4 @@ publish = false
 
 [dependencies]
 sairtrace-core = { path = "../sairtrace-core" }
+sairtrace-apk = { path = "../sairtrace-apk" }

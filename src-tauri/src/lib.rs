@@ -7,9 +7,10 @@ use std::{
 
 use sairtrace_adb::AdbDeviceService;
 use sairtrace_core::application::{
-    AndroidUser, AndroidUserId, AndroidUserKind, ApplicationEnabledState, ApplicationInventory,
-    ApplicationInventoryService, ApplicationKind, ApplicationUsersSnapshot, InstalledApplication,
-    InventoryCompleteness, InventoryIssue, LauncherVisibility, Observation,
+    AndroidUser, AndroidUserId, AndroidUserKind, ApplicationApkMetadata, ApplicationEnabledState,
+    ApplicationIconState, ApplicationInventory, ApplicationInventoryService, ApplicationKind,
+    ApplicationLabelState, ApplicationMetadataService, ApplicationUsersSnapshot,
+    InstalledApplication, InventoryCompleteness, InventoryIssue, LauncherVisibility, Observation,
 };
 use sairtrace_core::device::{
     AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
@@ -29,7 +30,8 @@ pub fn run() {
             clear_device_selection,
             read_selected_device_metadata,
             list_application_users,
-            read_application_inventory
+            read_application_inventory,
+            read_application_metadata
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the SairTrace desktop shell");
@@ -212,6 +214,26 @@ async fn read_application_inventory(
     Ok(inventory.into())
 }
 
+#[tauri::command]
+async fn read_application_metadata(
+    state: State<'_, AppState>,
+    operation_id: String,
+    user_id: u32,
+    package_id: String,
+    locale: String,
+) -> Result<ApplicationApkMetadataDto, UiError> {
+    let metadata = run_device_operation(&state, operation_id, move |devices, cancellation| {
+        devices.read_application_metadata(
+            AndroidUserId::from_raw(user_id),
+            &package_id,
+            &locale,
+            &cancellation,
+        )
+    })
+    .await?;
+    Ok(metadata.into())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiError {
@@ -249,6 +271,14 @@ impl From<DeviceError> for UiError {
             DeviceErrorCode::AuthorizationRequired => "authorizationRequired",
             DeviceErrorCode::UserNotAvailable => "userNotAvailable",
             DeviceErrorCode::InventoryLimitExceeded => "inventoryLimitExceeded",
+            DeviceErrorCode::ApkToolsNotFound => "apkToolsNotFound",
+            DeviceErrorCode::InvalidPackageId => "invalidPackageId",
+            DeviceErrorCode::ApplicationNotInInventory => "applicationNotInInventory",
+            DeviceErrorCode::ApplicationInventoryStale => "applicationInventoryStale",
+            DeviceErrorCode::ApkNotAccessible => "apkNotAccessible",
+            DeviceErrorCode::ApkMalformed => "apkMalformed",
+            DeviceErrorCode::ApkLimitExceeded => "apkLimitExceeded",
+            DeviceErrorCode::BuildToolFailed => "buildToolFailed",
             DeviceErrorCode::Busy => "busy",
             DeviceErrorCode::InvalidOperationId => "invalidOperationId",
             DeviceErrorCode::Internal => "internal",
@@ -435,6 +465,58 @@ struct ApplicationInventoryDto {
     issues: Vec<&'static str>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalizedApplicationLabelDto {
+    locale: String,
+    state: &'static str,
+    value: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationIconMetadataDto {
+    state: &'static str,
+    adaptive: bool,
+    data_url: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationManifestMetadataDto {
+    package_id: ObservationDto<String>,
+    version_name: ObservationDto<String>,
+    version_code: ObservationDto<String>,
+    minimum_sdk: ObservationDto<u32>,
+    target_sdk: ObservationDto<u32>,
+    split_names: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SigningCertificateMetadataDto {
+    scheme: String,
+    subject: String,
+    issuer: String,
+    valid_from: String,
+    valid_until: String,
+    sha256_fingerprint: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationApkMetadataDto {
+    device_id: u64,
+    session_revision: u64,
+    user_id: u32,
+    package_id: String,
+    selected_locale: String,
+    labels: Vec<LocalizedApplicationLabelDto>,
+    icon: ApplicationIconMetadataDto,
+    manifest: ApplicationManifestMetadataDto,
+    signing_certificates: ObservationDto<Vec<SigningCertificateMetadataDto>>,
+}
+
 impl<T> From<Observation<T>> for ObservationDto<T> {
     fn from(value: Observation<T>) -> Self {
         match value {
@@ -536,6 +618,70 @@ impl From<ApplicationInventory> for ApplicationInventoryDto {
                     }
                 })
                 .collect(),
+        }
+    }
+}
+
+impl From<ApplicationApkMetadata> for ApplicationApkMetadataDto {
+    fn from(metadata: ApplicationApkMetadata) -> Self {
+        Self {
+            device_id: metadata.device_id.raw(),
+            session_revision: metadata.session_revision,
+            user_id: metadata.user_id.raw(),
+            package_id: metadata.package_id,
+            selected_locale: metadata.selected_locale,
+            labels: metadata
+                .labels
+                .into_iter()
+                .map(|label| LocalizedApplicationLabelDto {
+                    locale: label.locale,
+                    state: match label.state {
+                        ApplicationLabelState::Available => "available",
+                        ApplicationLabelState::Missing => "missing",
+                        ApplicationLabelState::Blank => "blank",
+                        ApplicationLabelState::WhitespaceOnly => "whitespaceOnly",
+                        ApplicationLabelState::Unavailable => "unavailable",
+                        ApplicationLabelState::Unsupported => "unsupported",
+                        ApplicationLabelState::Unknown => "unknown",
+                    },
+                    value: label.value,
+                })
+                .collect(),
+            icon: ApplicationIconMetadataDto {
+                state: match metadata.icon.state {
+                    ApplicationIconState::Available => "available",
+                    ApplicationIconState::Missing => "missing",
+                    ApplicationIconState::FullyTransparent => "fullyTransparent",
+                    ApplicationIconState::Unavailable => "unavailable",
+                    ApplicationIconState::Unsupported => "unsupported",
+                    ApplicationIconState::Unknown => "unknown",
+                },
+                adaptive: metadata.icon.adaptive,
+                data_url: metadata.icon.data_url,
+            },
+            manifest: ApplicationManifestMetadataDto {
+                package_id: metadata.manifest.package_id.into(),
+                version_name: metadata.manifest.version_name.into(),
+                version_code: map_observation(metadata.manifest.version_code, |value| {
+                    value.to_string()
+                }),
+                minimum_sdk: metadata.manifest.minimum_sdk.into(),
+                target_sdk: metadata.manifest.target_sdk.into(),
+                split_names: metadata.manifest.split_names,
+            },
+            signing_certificates: map_observation(metadata.signing_certificates, |certificates| {
+                certificates
+                    .into_iter()
+                    .map(|certificate| SigningCertificateMetadataDto {
+                        scheme: certificate.scheme,
+                        subject: certificate.subject,
+                        issuer: certificate.issuer,
+                        valid_from: certificate.valid_from,
+                        valid_until: certificate.valid_until,
+                        sha256_fingerprint: certificate.sha256_fingerprint,
+                    })
+                    .collect()
+            }),
         }
     }
 }
