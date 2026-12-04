@@ -166,7 +166,7 @@ The owner approved Phase 3 after confirming ADB was working and manually verifyi
 
 ## Phase 4 implementation verification (2026-12-04)
 
-Branch: `feature/phase-4-apk-metadata`. The owner authorized Phase 4 on 2026-12-04. Real-device service checks and the owner's manual read-only desktop UI flow are complete on the authorized Samsung Galaxy A71 running Android 13. The reported UI results below are evidence, not formal Phase 4 acceptance. Phase 4 has not been approved for merge.
+Branch: `feature/phase-4-apk-metadata`. The owner authorized Phase 4 on 2026-12-04. Real-device service checks and the owner's manual read-only desktop UI flow are complete on the authorized Samsung Galaxy A71 running Android 13. The owner approved Phase 4 and authorized merge to `main` on 2026-12-04; the merge is being recorded separately.
 
 | Command / check | Result |
 | --- | --- |
@@ -189,7 +189,7 @@ Branch: `feature/phase-4-apk-metadata`. The owner authorized Phase 4 on 2026-12-
 
 The positive signing-certificate fixture is the 4,134-byte AOSP `platform/tools/apksig` Apache-2.0 test artifact documented in `crates/sairtrace-apk/tests/fixtures/README.md`; it is not from the Galaxy A71. A separate temporary smoke harness used the typed ADB service and was removed after verification. Device APKs were processed in memory/short-lived temp files and were not added to the repository. Direct dependency license expressions were checked; a complete transitive notice/provenance audit remains for distribution review. No release-profile build, installer or GitHub Actions run was performed. The earlier adaptive-layer test assertion failure and `--values` command failure were corrected; the final local suite and live smokes above pass as described.
 
-Real-device limitations: only the primary profile on one Galaxy A71 / Android 13 was exercised. Some larger APK/resource responses exceed the configured bounds. The split-installed Calendar app returned a missing icon state; this is shown neutrally with the package fallback. Wallpaper services returned an adaptive icon while having no launcher activity; its match to the owner's expected device icon remains unverified without a comparison reference. The owner completed the UI flow, but formal Phase 4 acceptance remains pending. No SDK terms were accepted by SairTrace, and ADB/AAPT2 are not bundled or downloaded by the app.
+Real-device limitations: only the primary profile on one Galaxy A71 / Android 13 was exercised. Some larger APK/resource responses exceed the configured bounds. The split-installed Calendar app returned a missing icon state; this is shown neutrally with the package fallback. Wallpaper services returned an adaptive icon while having no launcher activity; its match to the owner's expected device icon remains unverified without a comparison reference. The owner approved Phase 4 on 2026-12-04. Recorded technical debt covers adaptive icon fidelity, larger APK/resource limits, cryptographic APK signature verification, and distinguishing missing resources from extraction failures. No SDK terms were accepted by SairTrace, and ADB/AAPT2 are not bundled or downloaded by the app.
 
 ## Gate report
 

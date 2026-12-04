@@ -1,6 +1,6 @@
 # ADR 0011: Local, bounded APK metadata and resource extraction
 
-- Status: Implemented on the authorized Phase 4 branch; proposed pending owner acceptance.
+- Status: Implemented and owner-approved for merge to `main` on 2026-12-04.
 - Date: 2026-12-04
 
 ## Context
@@ -42,8 +42,9 @@ Cache results in memory only, with at most 64 entries / 8 MiB / 10 minutes. Keys
 - The installed AAPT2 process and Rust decoders run as the desktop user and are not OS-sandboxed. Bounds reduce resource abuse but do not isolate a parser vulnerability. Use official SDK Build-Tools and review OS process isolation before distribution.
 - Some adaptive resources, complex VectorDrawable groups/transforms, OEM-specific AAPT output, encrypted/unreadable package paths, and locale variants may be unavailable. Unknown/unsupported metadata is not fabricated.
 - Owner-installed Android SDK Build-Tools 36.0.0 provides AAPT2 2.20-13193326. On 2026-12-04 the authorized Galaxy A71 service smokes and owner-operated desktop flow showed localized labels, an adaptive PNG icon, manifest fields and descriptive signer records; Calendar returned three split names and a missing icon with package fallback. Wallpaper services returned an adaptive icon and no launcher activity. The owner reports its icon looks different from the expected device icon; no comparison reference was provided, so exact artwork correspondence is unresolved. Larger responses hit configured output limits. Broader device/API compatibility and some split-resource behavior remain unverified.
+- Owner-recorded non-blocking technical debt (2026-12-04): improve adaptive icon rendering fidelity; evaluate safe bounded extraction of larger APKs and resource tables; add cryptographic APK signature verification beyond descriptive certificate metadata; distinguish genuinely missing resources from unsuccessful resource extraction.
 - APK fixture for the positive signer-extraction test is a 4,134-byte AOSP `platform/tools/apksig` Apache-2.0 test artifact, attributed under `crates/sairtrace-apk/tests/fixtures/README.md`; no APK from an owner's device is stored.
 
 ## Approval reference
 
-The owner authorized Phase 4 on 2026-12-04 for local APK metadata/resource extraction, bounded caching, inventory UI integration and Galaxy A71 verification. Threat scoring, permission changes and app removal remain excluded. Phase 4 is not yet owner-accepted or approved for merge; see [ROADMAP](../ROADMAP.md) and [TESTING](../TESTING.md).
+The owner authorized Phase 4 on 2026-12-04 for local APK metadata/resource extraction, bounded caching, inventory UI integration and Galaxy A71 verification. The owner approved the implementation and authorized merging to `main` on 2026-12-04. Threat scoring, permission changes and app removal remain excluded; see [ROADMAP](../ROADMAP.md) and [TESTING](../TESTING.md).

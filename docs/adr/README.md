@@ -14,6 +14,6 @@ Status: Accepted direction = explicitly agreed high-level choice; Proposed = det
 | [0008](0008-phase-one-shell-design.md) | Phase 1 shell, design tokens and UI testing approach | Proposed implementation details; owner review pending |
 | [0009](0009-adb-provisioning-and-session-binding.md) | User-managed ADB provisioning, typed operations and transport-session binding | Implemented and owner-approved for Phase 2 (2026-12-04) |
 | [0010](0010-phase-three-application-inventory.md) | Batched, profile-scoped, read-only package inventory | Implemented and owner-approved (2026-12-04) |
-| [0011](0011-phase-four-apk-metadata.md) | User-managed AAPT2, bounded local APK extraction, icon rendering and descriptive certificate fields | Implemented on Phase 4 branch; owner acceptance pending |
+| [0011](0011-phase-four-apk-metadata.md) | User-managed AAPT2, bounded local APK extraction, icon rendering and descriptive certificate fields | Implemented and owner-approved for merge (2026-12-04) |
 
 New ADRs should record context, alternatives, decision, consequences, status and approval reference. Do not silently rewrite accepted decisions; supersede when needed.
