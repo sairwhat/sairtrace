@@ -1,6 +1,6 @@
 # ADR 0011: Local, bounded APK metadata and resource extraction
 
-- Status: Implemented and owner-approved for merge to `main` on 2026-12-04.
+- Status: Implemented, owner-approved and merged to `main` as `8ffad62` on 2026-12-04.
 - Date: 2026-12-04
 
 ## Context

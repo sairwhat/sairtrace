@@ -166,7 +166,7 @@ The owner approved Phase 3 after confirming ADB was working and manually verifyi
 
 ## Phase 4 implementation verification (2026-12-04)
 
-Branch: `feature/phase-4-apk-metadata`. The owner authorized Phase 4 on 2026-12-04. Real-device service checks and the owner's manual read-only desktop UI flow are complete on the authorized Samsung Galaxy A71 running Android 13. The owner approved Phase 4 and authorized merge to `main` on 2026-12-04; the merge is being recorded separately.
+Branch: `feature/phase-4-apk-metadata`. The owner authorized Phase 4 on 2026-12-04. Real-device service checks and the owner's manual read-only desktop UI flow are complete on the authorized Samsung Galaxy A71 running Android 13. The owner approved Phase 4 on 2026-12-04; merge commit `8ffad62` merged it into `main`.
 
 | Command / check | Result |
 | --- | --- |
