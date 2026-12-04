@@ -5,7 +5,9 @@
 
 use std::{
     collections::HashMap,
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::{self, Cursor, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -154,9 +156,9 @@ impl ApkAnalyzer {
         if entry_path.ends_with(".xml") {
             let xml_tree = run_aapt2(
                 &self.locate_aapt2()?,
-                &["dump", "xmltree"],
+                &["dump", "xmltree", "--file", entry_path],
                 apk_path,
-                &["--file", entry_path],
+                &[],
                 MAX_BADGING_OUTPUT,
                 AAPT_TIMEOUT,
                 cancellation,
@@ -179,7 +181,7 @@ impl ApkAnalyzer {
             &self.locate_aapt2()?,
             &["dump", "resources"],
             apk_path,
-            &["--values"],
+            &[],
             MAX_RESOURCE_OUTPUT,
             AAPT_TIMEOUT,
             cancellation,
@@ -258,9 +260,9 @@ impl ApkAnalyzer {
         if value.ends_with(".xml") {
             let xml_tree = run_aapt2(
                 &self.locate_aapt2()?,
-                &["dump", "xmltree"],
+                &["dump", "xmltree", "--file", &value],
                 apk_path,
-                &["--file", &value],
+                &[],
                 MAX_BADGING_OUTPUT,
                 AAPT_TIMEOUT,
                 cancellation,
@@ -1429,7 +1431,7 @@ fn run_aapt2(
         }));
     }
     let mut command = Command::new(executable);
-    command.args(prefix).arg(apk_path).args(suffix);
+    command.args(aapt2_arguments(prefix, apk_path, suffix));
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1504,6 +1506,15 @@ fn run_aapt2(
     }
 }
 
+fn aapt2_arguments(prefix: &[&str], apk_path: &Path, suffix: &[&str]) -> Vec<OsString> {
+    prefix
+        .iter()
+        .map(OsString::from)
+        .chain(std::iter::once(apk_path.as_os_str().to_owned()))
+        .chain(suffix.iter().map(OsString::from))
+        .collect()
+}
+
 fn read_bounded<R: Read>(
     reader: R,
     limit: usize,
@@ -1528,6 +1539,34 @@ fn terminate(child: &mut Child) -> Result<(), ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aapt2_dump_options_precede_the_apk_and_resource_values_are_default() {
+        let resources = aapt2_arguments(&["dump", "resources"], Path::new("sample.apk"), &[])
+            .into_iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(resources, ["dump", "resources", "sample.apk"]);
+
+        let xmltree = aapt2_arguments(
+            &["dump", "xmltree", "--file", "res/drawable/icon.xml"],
+            Path::new("sample.apk"),
+            &[],
+        )
+        .into_iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            xmltree,
+            [
+                "dump",
+                "xmltree",
+                "--file",
+                "res/drawable/icon.xml",
+                "sample.apk"
+            ]
+        );
+    }
 
     struct TestSdkRoot(PathBuf);
 

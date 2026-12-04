@@ -466,7 +466,12 @@ function ApplicationDetails({
       <button className="button-secondary" disabled={disabled} onClick={onReadMetadata} type="button">
         {metadataBusy ? "Reading APK metadata…" : metadata ? "Refresh APK metadata" : "Read APK metadata"}
       </button>
-      <p className="application-detail-note">APK resource details require Android SDK Build-Tools with AAPT2. Install Build-Tools through Android Studio SDK Manager if unavailable. SairTrace does not install tools or accept SDK terms.</p>
+      {!metadata ? (
+        <p className="application-detail-note">APK metadata uses Android SDK Build-Tools with AAPT2. Install Build-Tools through Android Studio SDK Manager if unavailable. SairTrace does not install tools or accept SDK terms.</p>
+      ) : null}
+      {metadata?.icon.adaptive ? (
+        <p className="application-detail-note">Adaptive icon preview combines the APK layers. Android launchers may apply an OEM-specific shape mask, so the displayed shape can differ.</p>
+      ) : null}
       {metadata ? <ApkResourceDetails metadata={metadata} label={label} /> : null}
       <dl className="detail-list">
         {rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
