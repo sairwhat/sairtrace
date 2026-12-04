@@ -61,7 +61,7 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 4 record
 
-- Phase / branch / commit: 4 APK Metadata and Resource Extraction / `feature/phase-4-apk-metadata` / implementation `5ce7c89`; final verification commit pending.
+- Phase / branch / commit: 4 APK Metadata and Resource Extraction / `feature/phase-4-apk-metadata` / implementation `5ce7c89`; final verification `b172f91`.
 - Authorization (date and scope): Owner authorized Phase 4 on 2026-12-04 for local, read-only APK label/icon/resource/manifest/signer inspection, bounded caching, inventory UI integration, automated tests and verification on the authorized Galaxy A71. Threat scoring, permission changes and application removal remain out of scope. Phase 5 is not authorized.
 - Implementation status: Implemented on the feature branch and verified locally and through read-only service and owner-operated desktop UI checks on the Galaxy A71. UI observations are recorded; formal Phase 4 acceptance and merge approval are pending.
 - Checks and evidence: 60 Rust workspace tests, Clippy with warnings denied, formatting, the 22-test frontend check after the latest UI copy change, incremental native Tauri debug build after that change, visible startup, an adaptive-icon read, and a three-split metadata read are recorded in [TESTING](TESTING.md). No GitHub Actions run was triggered.
