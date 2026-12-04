@@ -1232,6 +1232,45 @@ main:focus-visible {
   font-size: 14px;
 }
 
+.application-detail-package {
+  overflow-wrap: anywhere;
+  color: #687b80;
+  font-size: 9px;
+}
+
+.application-icon-preview {
+  display: block;
+  width: 64px;
+  height: 64px;
+  margin: 12px 0;
+  border: 1px solid #e5eceb;
+  border-radius: 14px;
+  background: repeating-conic-gradient(#f4f7f7 0% 25%, #fff 0% 50%) 50% / 12px 12px;
+  object-fit: contain;
+}
+
+.apk-resource-details {
+  margin-top: 12px;
+  color: #52696e;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.apk-resource-details ul {
+  margin: 6px 0 10px;
+  padding-left: 18px;
+}
+
+.apk-resource-details li {
+  margin: 4px 0;
+}
+
+.apk-resource-details summary {
+  cursor: pointer;
+  color: #255f5b;
+  font-weight: 650;
+}
+
 .application-details .detail-list {
   margin-top: 10px;
 }

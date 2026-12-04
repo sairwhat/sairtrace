@@ -3,15 +3,17 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { listApplicationUsers, readApplicationInventory, cancelDeviceOperation } = vi.hoisted(() => ({
+const { listApplicationUsers, readApplicationInventory, readApplicationMetadata, cancelDeviceOperation } = vi.hoisted(() => ({
   listApplicationUsers: vi.fn(),
   readApplicationInventory: vi.fn(),
+  readApplicationMetadata: vi.fn(),
   cancelDeviceOperation: vi.fn(),
 }));
 
 vi.mock("../applicationApi", () => ({
   listApplicationUsers,
   readApplicationInventory,
+  readApplicationMetadata,
 }));
 
 vi.mock("../deviceApi", () => ({
@@ -33,6 +35,7 @@ beforeEach(() => {
     users: [{ id: 0, kind: "primary" }],
   });
   cancelDeviceOperation.mockResolvedValue(true);
+  readApplicationMetadata.mockReset();
 });
 
 describe("application inventory", () => {
@@ -167,5 +170,128 @@ describe("application inventory", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(list.querySelectorAll("li")).toHaveLength(5);
     expect(screen.getByText("Page 3 of 3")).toBeTruthy();
+  });
+
+  it("loads localized APK labels, raster icons, manifest details, and descriptive signer data", async () => {
+    const user = userEvent.setup();
+    readApplicationInventory.mockResolvedValue({
+      deviceId: 9,
+      sessionRevision: 4,
+      user: { id: 0, kind: "primary" },
+      completeness: "complete",
+      issues: [],
+      applications: [{
+        packageId: "com.example.localized",
+        versionName: { state: "available", value: "1.0" },
+        versionCode: { state: "available", value: "7" },
+        uid: { state: "available", value: 10101 },
+        kind: "thirdParty",
+        enabledState: "enabled",
+        installerPackage: { state: "unavailable" },
+        firstInstallTime: { state: "unavailable" },
+        lastUpdateTime: { state: "available", value: "2025-01-01" },
+        launcherVisibility: "visible",
+      }],
+    });
+    readApplicationMetadata.mockResolvedValue({
+      deviceId: 9,
+      sessionRevision: 4,
+      userId: 0,
+      packageId: "com.example.localized",
+      selectedLocale: "en-US",
+      labels: [
+        { locale: "en-US", state: "available", value: "Example <script>label</script>" },
+        { locale: "fr", state: "whitespaceOnly", value: "   " },
+      ],
+      icon: { state: "available", adaptive: true, dataUrl: "data:image/png;base64,aGVsbG8=" },
+      manifest: {
+        packageId: { state: "available", value: "com.example.localized" },
+        versionName: { state: "available", value: "1.0" },
+        versionCode: { state: "available", value: "7" },
+        minimumSdk: { state: "available", value: 23 },
+        targetSdk: { state: "available", value: 35 },
+        splitNames: ["config.en"],
+      },
+      signingCertificates: {
+        state: "available",
+        value: [{
+          scheme: "v2",
+          subject: "CN=Example",
+          issuer: "CN=Example",
+          validFrom: "2025-01-01",
+          validUntil: "2035-01-01",
+          sha256Fingerprint: "AA:BB",
+        }],
+      },
+    });
+    render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
+    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+    await user.click(await screen.findByRole("button", { name: /com.example.localized/ }));
+    await user.click(screen.getByRole("button", { name: "Read APK metadata" }));
+
+    expect(await screen.findByRole("heading", { name: "Example <script>label</script>" })).toBeTruthy();
+    expect(document.querySelector("script")).toBeNull();
+    expect(screen.getByText(/Fully|Available/)).toBeTruthy();
+    expect(screen.getByText(/Whitespace only/)).toBeTruthy();
+    expect(screen.getByText(/Minimum SDK/)).toBeTruthy();
+    expect(screen.getByText(/AA:BB/)).toBeTruthy();
+    expect(screen.getByText(/do not establish signature validity or trust/)).toBeTruthy();
+    const search = screen.getByRole("searchbox", { name: "Search package ID or loaded app name" });
+    await user.type(search, "Example");
+    expect(screen.getByRole("button", { name: /Example/ })).toBeTruthy();
+    expect(readApplicationMetadata).toHaveBeenCalledWith(
+      expect.stringMatching(/^inventory-/),
+      0,
+      "com.example.localized",
+      expect.any(String),
+    );
+  });
+
+  it("discards metadata when the selected device session changes", async () => {
+    let resolveMetadata: ((value: unknown) => void) | undefined;
+    const user = userEvent.setup();
+    readApplicationInventory.mockResolvedValue({
+      deviceId: 9,
+      sessionRevision: 4,
+      user: { id: 0, kind: "primary" },
+      completeness: "complete",
+      issues: [],
+      applications: [{
+        packageId: "com.example.stale",
+        versionName: { state: "unknown" },
+        versionCode: { state: "available", value: "1" },
+        uid: { state: "unknown" },
+        kind: "thirdParty",
+        enabledState: "enabled",
+        installerPackage: { state: "unknown" },
+        firstInstallTime: { state: "unknown" },
+        lastUpdateTime: { state: "unknown" },
+        launcherVisibility: "visible",
+      }],
+    });
+    readApplicationMetadata.mockReturnValue(new Promise((resolve) => { resolveMetadata = resolve; }));
+    const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
+    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+    await user.click(await screen.findByRole("button", { name: /com.example.stale/ }));
+    await user.click(screen.getByRole("button", { name: "Read APK metadata" }));
+
+    view.rerender(<ApplicationInventoryPanel deviceId={9} sessionRevision={5} />);
+    await waitFor(() => expect(cancelDeviceOperation).toHaveBeenCalled());
+    await act(async () => {
+      resolveMetadata?.({
+        deviceId: 9,
+        sessionRevision: 4,
+        userId: 0,
+        packageId: "com.example.stale",
+        selectedLocale: "en",
+        labels: [{ locale: "en", state: "available", value: "Stale name" }],
+        icon: { state: "missing", adaptive: false },
+        manifest: { packageId: { state: "unknown" }, versionName: { state: "unknown" }, versionCode: { state: "unknown" }, minimumSdk: { state: "unknown" }, targetSdk: { state: "unknown" }, splitNames: [] },
+        signingCertificates: { state: "unknown" },
+      });
+    });
+    expect(screen.queryByRole("heading", { name: "Stale name" })).toBeNull();
   });
 });

@@ -10,6 +10,7 @@
     "allow-clear-device-selection",
     "allow-read-selected-device-metadata",
     "allow-list-application-users",
-    "allow-read-application-inventory"
+    "allow-read-application-inventory",
+    "allow-read-application-metadata"
   ]
 }

@@ -11,6 +11,8 @@ Official references checked or identified on 2026-12-04. Recheck version-specifi
 - [Android SDK Manager](https://developer.android.com/tools/sdkmanager) — official SDK package installation and license flow.
 - [Android dumpsys](https://developer.android.com/tools/dumpsys) — system diagnostics; availability/output can differ.
 - [AAPT2](https://developer.android.com/tools/aapt2) — Android resource tooling.
+- [AAPT2 dump syntax and resource-value options](https://developer.android.com/tools/aapt2) — `dump resources` includes values by default; `--no-values` suppresses them. The installed 2.20-13193326 `xmltree` help accepts `--file <resource>` before the APK path.
+- [AOSP AAPT2 resource dump implementation](https://android.googlesource.com/platform/frameworks/base/%2B/main/tools/aapt2/Debug.cpp) — resource IDs/names and configuration/value text emitted by `dump resources`.
 - [apksigner](https://developer.android.com/tools/apksigner) — APK signature verification.
 - [Android Studio / SDK terms](https://developer.android.com/studio) — review actual terms of distributed artifacts; not a redistribution clearance.
 - [Tauri security](https://v2.tauri.app/security/) and [capabilities](https://v2.tauri.app/security/capabilities/) — WebView/native trust boundary.

@@ -53,6 +53,59 @@ export type ApplicationInventory = {
   >;
 };
 
+export type ApplicationLabelState =
+  | "available"
+  | "missing"
+  | "blank"
+  | "whitespaceOnly"
+  | "unavailable"
+  | "unsupported"
+  | "unknown";
+
+export type LocalizedApplicationLabel = {
+  locale: string;
+  state: ApplicationLabelState;
+  value?: string;
+};
+
+export type ApplicationIconState =
+  | "available"
+  | "missing"
+  | "fullyTransparent"
+  | "unavailable"
+  | "unsupported"
+  | "unknown";
+
+export type ApplicationApkMetadata = {
+  deviceId: number;
+  sessionRevision: number;
+  userId: number;
+  packageId: string;
+  selectedLocale: string;
+  labels: LocalizedApplicationLabel[];
+  icon: {
+    state: ApplicationIconState;
+    adaptive: boolean;
+    dataUrl?: string;
+  };
+  manifest: {
+    packageId: Observation<string>;
+    versionName: Observation<string>;
+    versionCode: Observation<string>;
+    minimumSdk: Observation<number>;
+    targetSdk: Observation<number>;
+    splitNames: string[];
+  };
+  signingCertificates: Observation<Array<{
+    scheme: string;
+    subject: string;
+    issuer: string;
+    validFrom: string;
+    validUntil: string;
+    sha256Fingerprint: string;
+  }>>;
+};
+
 export async function listApplicationUsers(operationId: string): Promise<ApplicationUsersSnapshot> {
   return invoke<ApplicationUsersSnapshot>("list_application_users", { operationId });
 }
@@ -62,4 +115,18 @@ export async function readApplicationInventory(
   userId: number,
 ): Promise<ApplicationInventory> {
   return invoke<ApplicationInventory>("read_application_inventory", { operationId, userId });
+}
+
+export async function readApplicationMetadata(
+  operationId: string,
+  userId: number,
+  packageId: string,
+  locale: string,
+): Promise<ApplicationApkMetadata> {
+  return invoke<ApplicationApkMetadata>("read_application_metadata", {
+    operationId,
+    userId,
+    packageId,
+    locale,
+  });
 }

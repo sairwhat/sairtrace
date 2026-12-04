@@ -17,7 +17,7 @@ Proposed display categories: `No indicators observed` (within coverage only), `R
 | TRACE-01 | Observable package/window/activity correlates with incident | Foreground may belong to browser, system UI or victim app; attribution uncertain |
 | REP-01 | Exact hash or verified specific signer match from vetted source | Optional later; stale, broad or conflicting matches need review |
 
-APK identity: inspect base plus accessible split APKs; record SHA-256 per artifact and signer verification result, not just extracted certificates. Preserve label/resource resolution context. Use AAPT2/apksigner or reviewed equivalents; tool failures do not imply malware. Do not execute code or use untrusted package metadata as a file path. Rules are deterministic, versioned and tested with positive/negative controls; changes reviewed by owner.
+APK identity: Phase 4 reads the base and accessible split APKs and extracts descriptive certificate fields; it does not verify signatures, establish trust, or compute a verified signer verdict. Any later signature-verification requirement must use apksigner or a reviewed equivalent and record the exact verification result. Preserve label/resource locale and resolution context. Tool failures do not imply malware. Do not execute code or use untrusted package metadata as a file path. Rules are deterministic, versioned and tested with positive/negative controls; changes reviewed by owner. Missing, blank or transparent names/icons alone remain neutral observations and must not be scored as malicious.
 
 ## Guided trace
 

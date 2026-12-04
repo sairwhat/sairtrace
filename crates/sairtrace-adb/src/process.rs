@@ -17,6 +17,8 @@ const MAX_CONTROL_OUTPUT: usize = 64 * 1024;
 const MAX_PACKAGE_LIST_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_PACKAGE_DUMP_OUTPUT: usize = 16 * 1024 * 1024;
 const MAX_LAUNCHER_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_APK_PATH_OUTPUT: usize = 16 * 1024;
+const MAX_APK_OUTPUT: usize = 64 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +47,17 @@ pub(crate) enum AdbOperation<'a> {
         serial: &'a str,
         transport_id: &'a str,
         user_id: u32,
+    },
+    ResolveApkPaths {
+        serial: &'a str,
+        transport_id: &'a str,
+        user_id: u32,
+        package_id: &'a str,
+    },
+    ReadApk {
+        serial: &'a str,
+        transport_id: &'a str,
+        path: &'a str,
     },
 }
 
@@ -132,6 +145,36 @@ impl AdbOperation<'_> {
                 OsString::from("-c"),
                 OsString::from("android.intent.category.LAUNCHER"),
             ],
+            Self::ResolveApkPaths {
+                serial,
+                transport_id,
+                user_id,
+                package_id,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("pm"),
+                OsString::from("path"),
+                OsString::from("--user"),
+                OsString::from(user_id.to_string()),
+                OsString::from(package_id),
+            ],
+            Self::ReadApk {
+                serial,
+                transport_id,
+                path,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("exec-out"),
+                OsString::from("cat"),
+                OsString::from(path),
+            ],
         }
     }
 
@@ -144,6 +187,8 @@ impl AdbOperation<'_> {
             Self::ListPackages { .. } => Duration::from_secs(20),
             Self::DumpPackages { .. } => Duration::from_secs(30),
             Self::QueryLaunchers { .. } => Duration::from_secs(20),
+            Self::ResolveApkPaths { .. } => Duration::from_secs(15),
+            Self::ReadApk { .. } => Duration::from_secs(45),
         }
     }
 
@@ -156,6 +201,8 @@ impl AdbOperation<'_> {
             Self::ListPackages { .. } => MAX_PACKAGE_LIST_OUTPUT,
             Self::DumpPackages { .. } => MAX_PACKAGE_DUMP_OUTPUT,
             Self::QueryLaunchers { .. } => MAX_LAUNCHER_OUTPUT,
+            Self::ResolveApkPaths { .. } => MAX_APK_PATH_OUTPUT,
+            Self::ReadApk { .. } => MAX_APK_OUTPUT,
         }
     }
 }
@@ -186,13 +233,23 @@ impl ProcessExecutor for SystemProcessExecutor {
         cancellation: &CancellationToken,
     ) -> Result<ProcessOutput, DeviceError> {
         if cancellation.is_cancelled() {
-            return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+            return Err(DeviceError::new(if cancellation.is_timed_out() {
+                DeviceErrorCode::TimedOut
+            } else {
+                DeviceErrorCode::Cancelled
+            }));
         }
 
-        run_child(
+        let stderr_limit = if matches!(operation, AdbOperation::ReadApk { .. }) {
+            MAX_CONTROL_OUTPUT
+        } else {
+            operation.max_output_bytes()
+        };
+        run_child_with_limits(
             build_adb_command(executable, operation),
             operation.timeout(),
             operation.max_output_bytes(),
+            stderr_limit,
             cancellation,
         )
     }
@@ -212,14 +269,35 @@ fn build_adb_command(executable: &Path, operation: AdbOperation<'_>) -> Command 
     command
 }
 
+#[cfg(test)]
 fn run_child(
-    mut command: Command,
+    command: Command,
     timeout: Duration,
     max_output_per_stream: usize,
     cancellation: &CancellationToken,
 ) -> Result<ProcessOutput, DeviceError> {
+    run_child_with_limits(
+        command,
+        timeout,
+        max_output_per_stream,
+        max_output_per_stream,
+        cancellation,
+    )
+}
+
+fn run_child_with_limits(
+    mut command: Command,
+    timeout: Duration,
+    stdout_limit: usize,
+    stderr_limit: usize,
+    cancellation: &CancellationToken,
+) -> Result<ProcessOutput, DeviceError> {
     if cancellation.is_cancelled() {
-        return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+        return Err(DeviceError::new(if cancellation.is_timed_out() {
+            DeviceErrorCode::TimedOut
+        } else {
+            DeviceErrorCode::Cancelled
+        }));
     }
 
     command
@@ -240,16 +318,19 @@ fn run_child(
 
     let output_exceeded = Arc::new(AtomicBool::new(false));
     let stdout_exceeded = Arc::clone(&output_exceeded);
-    let stdout_thread =
-        thread::spawn(move || read_bounded(stdout, max_output_per_stream, stdout_exceeded));
+    let stdout_thread = thread::spawn(move || read_bounded(stdout, stdout_limit, stdout_exceeded));
     let stderr_exceeded = Arc::clone(&output_exceeded);
-    let stderr_thread =
-        thread::spawn(move || read_bounded(stderr, max_output_per_stream, stderr_exceeded));
+    let stderr_thread = thread::spawn(move || read_bounded(stderr, stderr_limit, stderr_exceeded));
 
     let started_at = Instant::now();
     let (status, forced_error) = loop {
         if cancellation.is_cancelled() {
-            break (terminate(&mut child), Some(DeviceErrorCode::Cancelled));
+            let code = if cancellation.is_timed_out() {
+                DeviceErrorCode::TimedOut
+            } else {
+                DeviceErrorCode::Cancelled
+            };
+            break (terminate(&mut child), Some(code));
         }
         if started_at.elapsed() >= timeout {
             break (terminate(&mut child), Some(DeviceErrorCode::TimedOut));
@@ -316,8 +397,7 @@ fn read_bounded<R: Read>(
 mod tests {
     use std::{path::Path, process::Command, thread, time::Duration};
 
-    use super::run_child;
-    use super::{AdbOperation, build_adb_command};
+    use super::{AdbOperation, build_adb_command, run_child, run_child_with_limits};
     use sairtrace_core::device::{CancellationToken, DeviceErrorCode};
 
     const CHILD_MODE: &str = "SAIRTRACE_ADB_PROCESS_TEST_MODE";
@@ -427,6 +507,66 @@ mod tests {
     }
 
     #[test]
+    fn apk_operations_pin_the_session_and_use_only_validated_fixed_subcommands() {
+        let paths = AdbOperation::ResolveApkPaths {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            user_id: 10,
+            package_id: "com.example.app",
+        }
+        .arguments()
+        .into_iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "pm",
+                "path",
+                "--user",
+                "10",
+                "com.example.app",
+            ]
+        );
+
+        let apk = AdbOperation::ReadApk {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            path: "/data/app/~~safe/com.example.app/base.apk",
+        }
+        .arguments()
+        .into_iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            apk,
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "exec-out",
+                "cat",
+                "/data/app/~~safe/com.example.app/base.apk",
+            ]
+        );
+        assert_eq!(
+            AdbOperation::ReadApk {
+                serial: "S",
+                transport_id: "2",
+                path: "/data/app/a/base.apk"
+            }
+            .max_output_bytes(),
+            64 * 1024 * 1024
+        );
+    }
+
+    #[test]
     fn adb_server_environment_cannot_redirect_requests_to_another_host_or_device() {
         let command = build_adb_command(
             Path::new("adb"),
@@ -459,6 +599,7 @@ mod tests {
                 thread::sleep(Duration::from_secs(1));
             },
             Ok("output") => print!("{}", "x".repeat(4096)),
+            Ok("stderr") => eprint!("{}", "x".repeat(4096)),
             _ => {}
         }
     }
@@ -486,6 +627,19 @@ mod tests {
 
         assert_eq!(
             result.expect_err("child should time out").code,
+            DeviceErrorCode::TimedOut
+        );
+    }
+
+    #[test]
+    fn operation_deadline_kills_child_with_timeout_error() {
+        let token = CancellationToken::new().with_timeout(Duration::from_millis(100));
+        let result = run_child(child_command("sleep"), Duration::from_secs(5), 4096, &token);
+
+        assert_eq!(
+            result
+                .expect_err("operation deadline should terminate the child")
+                .code,
             DeviceErrorCode::TimedOut
         );
     }
@@ -524,6 +678,22 @@ mod tests {
 
         assert_eq!(
             result.expect_err("child output should exceed limit").code,
+            DeviceErrorCode::OutputLimitExceeded
+        );
+    }
+
+    #[test]
+    fn stderr_can_have_a_smaller_limit_than_apk_stdout() {
+        let result = run_child_with_limits(
+            child_command("stderr"),
+            Duration::from_secs(3),
+            64 * 1024 * 1024,
+            1024,
+            &CancellationToken::new(),
+        );
+
+        assert_eq!(
+            result.expect_err("stderr is capped independently").code,
             DeviceErrorCode::OutputLimitExceeded
         );
     }

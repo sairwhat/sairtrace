@@ -17,7 +17,13 @@ use sairtrace_core::{
 use crate::{
     discovery::SdkRoot,
     process::{AdbOperation, ProcessExecutor, ProcessOutput},
-    service::AdbDeviceService,
+    service::{AdbDeviceService, ApkInspector},
+};
+use sairtrace_apk::{ApkAnalysis, ApkAnalyzer};
+use sairtrace_core::application::{
+    ApplicationIconMetadata, ApplicationIconState, ApplicationLabelState,
+    ApplicationManifestMetadata, ApplicationMetadataService, LocalizedApplicationLabel,
+    Observation,
 };
 
 #[derive(Clone)]
@@ -53,12 +59,66 @@ enum RecordedOperation {
         transport_id: String,
         user_id: u32,
     },
+    ResolveApkPaths {
+        serial: String,
+        transport_id: String,
+        user_id: u32,
+        package_id: String,
+    },
+    ReadApk {
+        serial: String,
+        transport_id: String,
+        path: String,
+    },
 }
 
 #[derive(Default)]
 struct FakeExecutor {
     replies: Mutex<VecDeque<Reply>>,
     operations: Mutex<Vec<RecordedOperation>>,
+}
+
+struct FakeApkInspector;
+
+impl ApkInspector for FakeApkInspector {
+    fn analyze_apk(
+        &self,
+        _apk: &[u8],
+        expected_package_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApkAnalysis, DeviceError> {
+        if cancellation.is_cancelled() {
+            return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+        }
+        Ok(ApkAnalysis {
+            labels: vec![
+                LocalizedApplicationLabel {
+                    locale: "en-US".into(),
+                    state: ApplicationLabelState::Available,
+                    value: Some("Example Tool".into()),
+                },
+                LocalizedApplicationLabel {
+                    locale: "fr".into(),
+                    state: ApplicationLabelState::Available,
+                    value: Some("Outil exemple".into()),
+                },
+            ],
+            icon: ApplicationIconMetadata {
+                state: ApplicationIconState::Missing,
+                adaptive: false,
+                data_url: None,
+            },
+            manifest: ApplicationManifestMetadata {
+                package_id: Observation::Available(expected_package_id.to_owned()),
+                version_name: Observation::Available("1.2.3".into()),
+                version_code: Observation::Available(42),
+                minimum_sdk: Observation::Available(23),
+                target_sdk: Observation::Available(35),
+                split_names: Vec::new(),
+            },
+            signing_certificates: Observation::Unavailable,
+        })
+    }
 }
 
 impl FakeExecutor {
@@ -129,6 +189,26 @@ impl ProcessExecutor for FakeExecutor {
                 transport_id: transport_id.to_owned(),
                 user_id,
             },
+            AdbOperation::ResolveApkPaths {
+                serial,
+                transport_id,
+                user_id,
+                package_id,
+            } => RecordedOperation::ResolveApkPaths {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+                user_id,
+                package_id: package_id.to_owned(),
+            },
+            AdbOperation::ReadApk {
+                serial,
+                transport_id,
+                path,
+            } => RecordedOperation::ReadApk {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+                path: path.to_owned(),
+            },
         };
         self.operations
             .lock()
@@ -183,6 +263,17 @@ impl Drop for ServiceFixture {
 }
 
 fn service_with(replies: impl IntoIterator<Item = Reply>) -> ServiceFixture {
+    service_with_analyzer(replies, Arc::new(ApkAnalyzer::new()))
+}
+
+fn service_with_fake_apk(replies: impl IntoIterator<Item = Reply>) -> ServiceFixture {
+    service_with_analyzer(replies, Arc::new(FakeApkInspector))
+}
+
+fn service_with_analyzer(
+    replies: impl IntoIterator<Item = Reply>,
+    analyzer: Arc<dyn ApkInspector>,
+) -> ServiceFixture {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock should be after UNIX epoch")
@@ -197,12 +288,13 @@ fn service_with(replies: impl IntoIterator<Item = Reply>) -> ServiceFixture {
     .expect("write SDK fixture");
 
     let executor = Arc::new(FakeExecutor::new(replies));
-    let service = AdbDeviceService::with_executor(
+    let service = AdbDeviceService::with_services(
         Ok(vec![SdkRoot {
             path: sdk_root.clone(),
             source: AdbToolSource::AndroidSdkRoot,
         }]),
         executor.clone(),
+        analyzer,
     );
     ServiceFixture {
         service,
@@ -845,5 +937,218 @@ fn cancelled_inventory_does_not_start_or_retarget_any_adb_request() {
     assert_eq!(
         fixture.executor.operations(),
         vec![RecordedOperation::Version, RecordedOperation::ListDevices]
+    );
+}
+
+fn metadata_inventory_replies(present: &Reply) -> Vec<Reply> {
+    vec![
+        version_reply(),
+        present.clone(),
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply("package:com.example.tool versionCode:42 installer=null uid:10123\n"),
+        reply(
+            "Packages:\n  Package [com.example.tool] (abc):\n    versionName=1.2.3\n    flags=[ HAS_CODE ]\n    lastUpdateTime=2024-01-01 00:00:00\n    User 0: installed=true enabled=0\n",
+        ),
+        reply("com.example.tool/.MainActivity\n"),
+        present.clone(),
+    ]
+}
+
+#[test]
+fn apk_metadata_uses_the_selected_device_profile_and_caches_only_session_bound_results() {
+    let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let mut replies = metadata_inventory_replies(&present);
+    replies.extend([
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply("package:/data/app/~~safe/com.example.tool/base.apk\n"),
+        Reply {
+            stdout: b"synthetic APK fixture".to_vec(),
+            success: true,
+        },
+        present.clone(),
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        present,
+    ]);
+    let fixture = service_with_fake_apk(replies);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("device refresh");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select authorized device");
+    fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("inventory establishes the package identity");
+
+    let first = fixture
+        .service
+        .read_application_metadata(
+            AndroidUserId::from_raw(0),
+            "com.example.tool",
+            "en-US",
+            &CancellationToken::new(),
+        )
+        .expect("metadata for the selected profile");
+    assert_eq!(first.device_id, snapshot.devices[0].id);
+    assert_eq!(first.session_revision, snapshot.revision);
+    assert_eq!(first.selected_locale, "en-US");
+    assert_eq!(first.labels[0].value.as_deref(), Some("Example Tool"));
+    assert_eq!(first.manifest.version_code, Observation::Available(42));
+
+    let second = fixture
+        .service
+        .read_application_metadata(
+            AndroidUserId::from_raw(0),
+            "com.example.tool",
+            "fr",
+            &CancellationToken::new(),
+        )
+        .expect("cached metadata remains bound to the same session and identity");
+    assert_eq!(second.selected_locale, "fr");
+    assert_eq!(
+        second
+            .labels
+            .iter()
+            .find(|label| label.locale == "fr")
+            .and_then(|label| label.value.as_deref()),
+        Some("Outil exemple")
+    );
+    assert_eq!(first.selected_locale, "en-US");
+    let operations = fixture.executor.operations();
+    assert!(operations.contains(&RecordedOperation::ResolveApkPaths {
+        serial: "USB-A".into(),
+        transport_id: "5".into(),
+        user_id: 0,
+        package_id: "com.example.tool".into(),
+    }));
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|operation| matches!(operation, RecordedOperation::ReadApk { .. }))
+            .count(),
+        1,
+        "the second read should use the bounded metadata cache"
+    );
+    assert!(operations.iter().all(|operation| match operation {
+        RecordedOperation::ResolveApkPaths {
+            serial,
+            transport_id,
+            ..
+        }
+        | RecordedOperation::ReadApk {
+            serial,
+            transport_id,
+            ..
+        } => serial == "USB-A" && transport_id == "5",
+        _ => true,
+    }));
+}
+
+#[test]
+fn apk_path_output_is_validated_before_any_remote_cat_operation() {
+    let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let mut replies = metadata_inventory_replies(&present);
+    replies.extend([
+        version_reply(),
+        present,
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply("package:/data/app/../../data/local/tmp/foreign.apk\n"),
+    ]);
+    let fixture = service_with_fake_apk(replies);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("device refresh");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select device");
+    fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("inventory");
+
+    let error = fixture
+        .service
+        .read_application_metadata(
+            AndroidUserId::from_raw(0),
+            "com.example.tool",
+            "en-US",
+            &CancellationToken::new(),
+        )
+        .expect_err("untrusted package-manager path is rejected");
+    assert_eq!(error.code, DeviceErrorCode::MalformedResponse);
+    assert!(
+        !fixture
+            .executor
+            .operations()
+            .iter()
+            .any(|operation| matches!(operation, RecordedOperation::ReadApk { .. }))
+    );
+}
+
+#[test]
+fn apk_metadata_cannot_survive_a_transport_session_change_during_transfer() {
+    let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let mut replies = metadata_inventory_replies(&present);
+    replies.extend([
+        version_reply(),
+        present,
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply("package:/data/app/~~safe/com.example.tool/base.apk\n"),
+        Reply {
+            stdout: b"synthetic APK fixture".to_vec(),
+            success: true,
+        },
+        device_list_reply(""),
+    ]);
+    let fixture = service_with_fake_apk(replies);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("device refresh");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select device");
+    fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("inventory");
+
+    assert_eq!(
+        fixture
+            .service
+            .read_application_metadata(
+                AndroidUserId::from_raw(0),
+                "com.example.tool",
+                "en-US",
+                &CancellationToken::new(),
+            )
+            .expect_err("session is checked after metadata extraction")
+            .code,
+        DeviceErrorCode::SelectionExpired
+    );
+    assert_eq!(
+        fixture
+            .service
+            .read_application_metadata(
+                AndroidUserId::from_raw(0),
+                "com.example.tool",
+                "en-US",
+                &CancellationToken::new(),
+            )
+            .expect_err("expired session is never reused")
+            .code,
+        DeviceErrorCode::SelectionRequired
     );
 }

@@ -11,7 +11,7 @@ Priority: M = initial core release must satisfy; S = planned improvement; L = la
 | INV-01 | M | List packages visible to ADB for the supported user, including no-launcher and disabled packages where observable; identify partial inventory. |
 | INV-02 | M | Search/filter by package ID, install type and launcher state; label and finding search are added only with their later authorized data sources. Distinguish missing metadata from blank values. |
 | INV-03 | M | Detail view: package/version, user, system status, enabled state, install source/timestamps and permissions when available; preserve provenance. |
-| APK-01 | M | Read installed APK paths where permitted; inspect base and split metadata, locale, label/icon resources and signer status; never execute APK. |
+| APK-01 | M | Read installed APK paths where permitted; inspect base and split manifest/resource metadata, localized labels, icon state/resources and extracted signing-certificate fields; never execute APK. Certificate extraction alone must not be presented as signature verification or trust. |
 | APK-02 | S | Local APK file analysis; SHA-256 and verified signer information; bounded archive parsing. |
 | PER-01 | M | Distinguish declared permissions, actual grants, app ops and enabled special access; unsupported probes are unknown. |
 | DET-01 | M | Deterministic versioned rules yield explanations, evidence and uncertainty; blank icon/name alone never confirms malware. |
@@ -30,6 +30,8 @@ Priority: M = initial core release must satisfy; S = planned improvement; L = la
 | REL-02 | S | Signed update artifacts and user-controlled updates; no silent installation. |
 
 Phase 3 implements the package/version/user/system/enabled/installer/timestamp and launcher-visibility subset of INV-01 through INV-03. Package labels/icons, permissions, findings and threat scoring are not collected in Phase 3; their absence is not reported as a negative finding. Inventory results cover what Android's package manager exposes for the selected profile through ADB and disclose visibility limitations.
+
+Phase 4 implements the APK-01 metadata subset for one explicitly selected inventory package: bounded read-only base/split APK transfer, localized label states, supported raster/adaptive/vector icon rendering, manifest fields and descriptive signer certificate extraction. Data remains in memory except for a short-lived APK copy needed by AAPT2. The local cache is bounded and session/profile/package/version/update-time scoped. The user must provide official SDK Build-Tools containing AAPT2. Signature validity/trust, local APK-file analysis, permissions, threat scoring and mutations remain outside Phase 4. Unavailable or unsupported AAPT2/resource output stays explicit, and the package ID remains the display fallback.
 
 ## Nonfunctional requirements
 

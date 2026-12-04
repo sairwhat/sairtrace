@@ -425,7 +425,7 @@ pub(crate) fn combine_packages(
     (applications, completeness, issues)
 }
 
-fn valid_package_id(value: &str) -> bool {
+pub(crate) fn valid_package_id(value: &str) -> bool {
     if value.is_empty() || value.len() > MAX_PACKAGE_ID_BYTES {
         return false;
     }
