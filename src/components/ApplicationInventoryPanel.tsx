@@ -742,8 +742,37 @@ function PermissionAnalysis({
               </ul>
             </section>
           ) : null}
-          {report.issues.length > 0 && mode === "advanced" ? (
-            <p className="permission-issue-list">Probe notes: {report.issues.map(permissionIssueLabel).join("; ")}</p>
+          {report.issues.length > 0 ? (
+            <section className="permission-issue-list" aria-label="Inspection notes">
+              <h4>Inspection notes</h4>
+              <ul>
+                {report.issues.map((issue) => (
+                  <li key={issue}>
+                    {mode === "advanced" ? <code>{issue}</code> : null}
+                    {permissionIssueMessage(issue)}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {mode === "advanced" ? (
+            <section className="permission-diagnostics" aria-label="Technical inspection diagnostics">
+              <h4>Technical diagnostics</h4>
+              {report.diagnostics.length > 0 ? (
+                <ul>
+                  {report.diagnostics.map((diagnostic, index) => (
+                    <li key={`${diagnostic.operation}:${index}`}>
+                      <code>{diagnostic.operation}</code>: {permissionProbeOutcomeLabel(diagnostic)}
+                      {diagnostic.responseBytes === null
+                        ? `; response size not retained (cap ${formatByteCount(diagnostic.maxOutputBytes)})`
+                        : `; ${formatByteCount(diagnostic.responseBytes)} of ${formatByteCount(diagnostic.maxOutputBytes)} maximum`}
+                      {diagnostic.malformedRows > 0 ? `; ${diagnostic.malformedRows} malformed row(s)` : ""}
+                      {diagnostic.ambiguousRows > 0 ? `; ${diagnostic.ambiguousRows} conflicting row(s)` : ""}
+                    </li>
+                  ))}
+                </ul>
+              ) : <p>No probe diagnostics were recorded.</p>}
+            </section>
           ) : null}
         </div>
       ) : null}
@@ -900,8 +929,51 @@ function limitationLabel(limitation: string): string {
   }
 }
 
-function permissionIssueLabel(issue: string): string {
-  return issue.replace(/([A-Z])/g, " $1").toLowerCase();
+function permissionIssueMessage(issue: string): string {
+  switch (issue) {
+    case "packagePermissionDataUnavailable": return "Android did not provide package permission details; related states remain unknown.";
+    case "packagePermissionDataMalformed": return "The package permission response could not be interpreted safely; related states remain unknown.";
+    case "runtimePermissionDataUnavailable": return "Android did not include runtime permission details for this profile; affected grants remain unknown.";
+    case "appOpsUnavailable": return "Android did not provide AppOps information for this application.";
+    case "appOpsMalformed": return "Some AppOps rows could not be interpreted; other parsed rows remain available.";
+    case "appOpsAmbiguousRows": return "Android reported conflicting modes for some AppOps; those modes are shown as unknown.";
+    case "appOpsUnsupported": return "This Android version does not support the AppOps query used here.";
+    case "accessibilitySettingsUnavailable": return "Accessibility service state was unavailable for this profile.";
+    case "accessibilitySettingsMalformed": return "Accessibility settings used an unrecognized response format.";
+    case "notificationListenerSettingsUnavailable": return "Notification listener state was unavailable for this profile.";
+    case "notificationListenerSettingsMalformed": return "Notification listener settings used an unrecognized response format.";
+    case "alwaysOnVpnSettingUnavailable": return "The always-on VPN setting was unavailable.";
+    case "alwaysOnVpnSettingMalformed": return "The always-on VPN setting used an unrecognized response format.";
+    case "devicePolicyDataUnavailable": return "Device administrator state was unavailable.";
+    case "devicePolicyDataMalformed": return "Device policy data used an unrecognized response format.";
+    case "batteryOptimizationDataUnavailable": return "Battery optimization exemption data was unavailable.";
+    case "batteryOptimizationDataMalformed": return "Battery optimization data used an unrecognized response format.";
+    case "platformOutputUnsupported": return "This Android version does not expose one of the inspected details.";
+    case "responseFormatUnsupported": return "Android returned a format this version does not recognize; affected details remain unsupported.";
+    case "probeTimedOut": return "An inspection section timed out; successful sections remain available.";
+    case "responseLimitReached": return "An inspection response exceeded its safety limit; that section is unavailable while other results remain shown.";
+    default: return "Android could not provide one or more inspection details.";
+  }
+}
+
+function permissionProbeOutcomeLabel(diagnostic: ApplicationPermissionReport["diagnostics"][number]): string {
+  switch (diagnostic.outcome) {
+    case "available": return "available";
+    case "partiallyParsed": return "partially parsed";
+    case "unavailable": return "unavailable";
+    case "unsupported": return "unsupported by Android";
+    case "unsupportedFormat": return "unsupported response format";
+    case "malformed": return "malformed response";
+    case "responseLimitExceeded": return "response byte limit reached; ADB transfer stopped";
+    case "resultLimitExceeded": return "parsed result limit reached";
+    case "timedOut": return "timed out";
+  }
+}
+
+function formatByteCount(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 function preferredLabel(metadata: ApplicationApkMetadata): string | null {

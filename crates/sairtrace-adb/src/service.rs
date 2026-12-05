@@ -21,7 +21,8 @@ use sairtrace_core::device::{
 use sairtrace_core::permission::{
     AppOpsMode, ApplicationAppOp, ApplicationPermission, ApplicationPermissionReport,
     ApplicationPermissionService, PermissionEvidence, PermissionEvidenceScope,
-    PermissionEvidenceSource, PermissionGrantState, PermissionIssue, PermissionReportCompleteness,
+    PermissionEvidenceSource, PermissionGrantState, PermissionIssue, PermissionProbeDiagnostic,
+    PermissionProbeOperation, PermissionProbeOutcome, PermissionReportCompleteness,
     PermissionReportLimitation, PermissionRequestState, SpecialAccessKind,
     SpecialAccessObservation, SpecialAccessState,
 };
@@ -144,6 +145,7 @@ struct PermissionProfileContext {
     vpn_setting: Observation<Option<String>>,
     battery_exemptions: Observation<Vec<String>>,
     issues: Vec<PermissionIssue>,
+    diagnostics: Vec<PermissionProbeDiagnostic>,
 }
 
 #[derive(Clone, Copy)]
@@ -952,12 +954,15 @@ impl AdbDeviceService {
         };
 
         let mut issues = Vec::new();
+        let mut diagnostics = Vec::new();
         let (package_data, permissions, package_status) =
-            read_package_permission_data(&target, package_id, &mut issues)?;
-        let (app_ops, _) = read_application_app_ops(&target, package_id, &mut issues)?;
+            read_package_permission_data(&target, package_id, &mut issues, &mut diagnostics)?;
+        let (app_ops, _) =
+            read_application_app_ops(&target, package_id, &mut issues, &mut diagnostics)?;
 
         let profile_context = self.read_permission_profile_context(&inventory_key, &target)?;
         issues.extend(profile_context.issues.iter().copied());
+        diagnostics.extend(profile_context.diagnostics.iter().cloned());
 
         let results = PermissionProbeResults {
             package_data,
@@ -1004,6 +1009,7 @@ impl AdbDeviceService {
                 PermissionReportCompleteness::Partial
             },
             issues,
+            diagnostics,
             limitations: vec![
                 PermissionReportLimitation::AndroidTextOutputVariesByVersionAndOem,
                 PermissionReportLimitation::SpecialServiceDeclarationMayBeUnobservable,
@@ -1035,11 +1041,15 @@ impl AdbDeviceService {
         }
 
         let mut issues = Vec::new();
-        let (accessibility_settings, _) = read_accessibility_settings(target, &mut issues)?;
-        let (notification_settings, _) = read_notification_settings(target, &mut issues)?;
-        let (admin_components, _) = read_device_admins(target, &mut issues)?;
-        let (vpn_setting, _) = read_vpn_setting(target, &mut issues)?;
-        let (battery_exemptions, _) = read_battery_exemptions(target, &mut issues)?;
+        let mut diagnostics = Vec::new();
+        let (accessibility_settings, _) =
+            read_accessibility_settings(target, &mut issues, &mut diagnostics)?;
+        let (notification_settings, _) =
+            read_notification_settings(target, &mut issues, &mut diagnostics)?;
+        let (admin_components, _) = read_device_admins(target, &mut issues, &mut diagnostics)?;
+        let (vpn_setting, _) = read_vpn_setting(target, &mut issues, &mut diagnostics)?;
+        let (battery_exemptions, _) =
+            read_battery_exemptions(target, &mut issues, &mut diagnostics)?;
         let context = PermissionProfileContext {
             accessibility_settings,
             notification_settings,
@@ -1047,6 +1057,7 @@ impl AdbDeviceService {
             vpn_setting,
             battery_exemptions,
             issues,
+            diagnostics,
         };
         let size = permission_profile_context_size(&context);
         if size <= MAX_PERMISSION_CONTEXT_CACHE_BYTES {
@@ -1252,6 +1263,9 @@ fn permission_profile_context_size(context: &PermissionProfileContext) -> usize 
         })
         .saturating_add(strings_size(&context.battery_exemptions))
         .saturating_add(context.issues.len() * std::mem::size_of::<PermissionIssue>())
+        .saturating_add(
+            context.diagnostics.len() * std::mem::size_of::<PermissionProbeDiagnostic>(),
+        )
 }
 
 fn requested_grants_are_known(permissions: &Observation<Vec<ApplicationPermission>>) -> bool {
@@ -1328,10 +1342,14 @@ fn parse_optional_output<T>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProbeStatus {
     Available,
+    PartiallyParsed,
     Unavailable,
     Unsupported,
+    UnsupportedFormat,
     Malformed,
-    LimitExceeded,
+    ResponseLimitExceeded,
+    ResultLimitExceeded,
+    TimedOut,
 }
 
 struct PermissionProbeResults {
@@ -1349,19 +1367,35 @@ struct PermissionProbeResults {
 fn run_permission_probe(
     target: &PermissionProbeTarget<'_>,
     operation: AdbOperation<'_>,
+    operation_kind: PermissionProbeOperation,
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
 ) -> Result<(Observation<Vec<u8>>, ProbeStatus), DeviceError> {
     if target.cancellation.is_cancelled() {
         return Err(cancellation_error(target.cancellation));
     }
+    let max_output_bytes = operation.max_output_bytes();
     match target
         .executor
         .run(target.executable, operation, target.cancellation)
     {
-        Ok(output) if output.success => Ok((
-            Observation::Available(output.stdout),
-            ProbeStatus::Available,
-        )),
+        Ok(output) if output.success => {
+            let response_bytes = output.stdout.len();
+            push_permission_diagnostic(
+                diagnostics,
+                operation_kind,
+                ProbeStatus::Available,
+                Some(response_bytes),
+                max_output_bytes,
+                0,
+                0,
+            );
+            Ok((
+                Observation::Available(output.stdout),
+                ProbeStatus::Available,
+            ))
+        }
         Ok(output) => {
+            let response_bytes = output.stdout.len();
             let diagnostic = output
                 .stdout
                 .iter()
@@ -1382,35 +1416,131 @@ fn run_permission_probe(
             .iter()
             .any(|marker| text.contains(marker))
             {
+                push_permission_diagnostic(
+                    diagnostics,
+                    operation_kind,
+                    ProbeStatus::Unsupported,
+                    Some(response_bytes),
+                    max_output_bytes,
+                    0,
+                    0,
+                );
                 Ok((Observation::Unsupported, ProbeStatus::Unsupported))
             } else {
+                push_permission_diagnostic(
+                    diagnostics,
+                    operation_kind,
+                    ProbeStatus::Unavailable,
+                    Some(response_bytes),
+                    max_output_bytes,
+                    0,
+                    0,
+                );
                 Ok((Observation::Unavailable, ProbeStatus::Unavailable))
             }
         }
         Err(error) if error.code == DeviceErrorCode::Cancelled => Err(error),
         Err(error) if error.code == DeviceErrorCode::TimedOut => {
-            Ok((Observation::Unavailable, ProbeStatus::Unavailable))
+            push_permission_diagnostic(
+                diagnostics,
+                operation_kind,
+                ProbeStatus::TimedOut,
+                None,
+                max_output_bytes,
+                0,
+                0,
+            );
+            Ok((Observation::Unavailable, ProbeStatus::TimedOut))
         }
         Err(error) if error.code == DeviceErrorCode::OutputLimitExceeded => {
-            Ok((Observation::Unavailable, ProbeStatus::LimitExceeded))
+            push_permission_diagnostic(
+                diagnostics,
+                operation_kind,
+                ProbeStatus::ResponseLimitExceeded,
+                None,
+                max_output_bytes,
+                0,
+                0,
+            );
+            Ok((Observation::Unavailable, ProbeStatus::ResponseLimitExceeded))
         }
         Err(error) if error.code == DeviceErrorCode::AdbCommandFailed => {
+            push_permission_diagnostic(
+                diagnostics,
+                operation_kind,
+                ProbeStatus::Unavailable,
+                None,
+                max_output_bytes,
+                0,
+                0,
+            );
             Ok((Observation::Unavailable, ProbeStatus::Unavailable))
         }
         Err(error) => Err(error),
     }
 }
 
+fn push_permission_diagnostic(
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
+    operation: PermissionProbeOperation,
+    status: ProbeStatus,
+    response_bytes: Option<usize>,
+    max_output_bytes: usize,
+    malformed_rows: usize,
+    ambiguous_rows: usize,
+) {
+    diagnostics.push(PermissionProbeDiagnostic {
+        operation,
+        outcome: permission_probe_outcome(status),
+        response_bytes,
+        max_output_bytes,
+        malformed_rows,
+        ambiguous_rows,
+    });
+}
+
+fn set_last_permission_diagnostic(
+    diagnostics: &mut [PermissionProbeDiagnostic],
+    status: ProbeStatus,
+    response_bytes: Option<usize>,
+    malformed_rows: usize,
+    ambiguous_rows: usize,
+) {
+    if let Some(diagnostic) = diagnostics.last_mut() {
+        diagnostic.outcome = permission_probe_outcome(status);
+        diagnostic.response_bytes = response_bytes;
+        diagnostic.malformed_rows = malformed_rows;
+        diagnostic.ambiguous_rows = ambiguous_rows;
+    }
+}
+
+fn permission_probe_outcome(status: ProbeStatus) -> PermissionProbeOutcome {
+    match status {
+        ProbeStatus::Available => PermissionProbeOutcome::Available,
+        ProbeStatus::PartiallyParsed => PermissionProbeOutcome::PartiallyParsed,
+        ProbeStatus::Unavailable => PermissionProbeOutcome::Unavailable,
+        ProbeStatus::Unsupported => PermissionProbeOutcome::Unsupported,
+        ProbeStatus::UnsupportedFormat => PermissionProbeOutcome::UnsupportedFormat,
+        ProbeStatus::Malformed => PermissionProbeOutcome::Malformed,
+        ProbeStatus::ResponseLimitExceeded => PermissionProbeOutcome::ResponseLimitExceeded,
+        ProbeStatus::ResultLimitExceeded => PermissionProbeOutcome::ResultLimitExceeded,
+        ProbeStatus::TimedOut => PermissionProbeOutcome::TimedOut,
+    }
+}
+
 fn read_and_parse_permission_probe<T>(
     target: &PermissionProbeTarget<'_>,
     operation: AdbOperation<'_>,
+    operation_kind: PermissionProbeOperation,
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
     parse: impl FnOnce(&[u8]) -> Result<T, DeviceError>,
 ) -> Result<(Observation<T>, ProbeStatus), DeviceError> {
-    let (bytes, status) = run_permission_probe(target, operation)?;
+    let (bytes, status) = run_permission_probe(target, operation, operation_kind, diagnostics)?;
     let Observation::Available(bytes) = bytes else {
         return Ok((
             match status {
                 ProbeStatus::Unsupported => Observation::Unsupported,
+                ProbeStatus::UnsupportedFormat => Observation::Unsupported,
                 ProbeStatus::Malformed => Observation::Unknown,
                 _ => Observation::Unavailable,
             },
@@ -1420,9 +1550,33 @@ fn read_and_parse_permission_probe<T>(
     match parse(&bytes) {
         Ok(value) => Ok((Observation::Available(value), ProbeStatus::Available)),
         Err(error) if error.code == DeviceErrorCode::OutputLimitExceeded => {
-            Ok((Observation::Unavailable, ProbeStatus::LimitExceeded))
+            set_last_permission_diagnostic(
+                diagnostics,
+                ProbeStatus::ResultLimitExceeded,
+                Some(bytes.len()),
+                0,
+                0,
+            );
+            Ok((Observation::Unavailable, ProbeStatus::ResultLimitExceeded))
+        }
+        Err(error) if error.code == DeviceErrorCode::UnsupportedResponseFormat => {
+            set_last_permission_diagnostic(
+                diagnostics,
+                ProbeStatus::UnsupportedFormat,
+                Some(bytes.len()),
+                0,
+                0,
+            );
+            Ok((Observation::Unsupported, ProbeStatus::UnsupportedFormat))
         }
         Err(error) if error.code == DeviceErrorCode::MalformedResponse => {
+            set_last_permission_diagnostic(
+                diagnostics,
+                ProbeStatus::Malformed,
+                Some(bytes.len()),
+                0,
+                0,
+            );
             Ok((Observation::Unknown, ProbeStatus::Malformed))
         }
         Err(error) => Err(error),
@@ -1433,27 +1587,34 @@ fn read_package_permission_data(
     target: &PermissionProbeTarget<'_>,
     package_id: &str,
     issues: &mut Vec<PermissionIssue>,
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
 ) -> Result<PackagePermissionRead, DeviceError> {
-    let (parsed, status) = read_and_parse_permission_probe(
+    let (parsed, mut status) = read_and_parse_permission_probe(
         target,
         AdbOperation::DumpApplicationPermissions {
             serial: target.serial,
             transport_id: target.transport_id,
             package_id,
         },
+        PermissionProbeOperation::PackagePermissionDump,
+        diagnostics,
         |bytes| parse_package_permissions(bytes, package_id, target.user_id),
     )?;
     match parsed {
         Observation::Available(data) => {
+            if !data.runtime_permissions_observed {
+                status = ProbeStatus::PartiallyParsed;
+                if let Some(diagnostic) = diagnostics.last_mut() {
+                    diagnostic.outcome = PermissionProbeOutcome::PartiallyParsed;
+                }
+                add_issue(issues, PermissionIssue::RuntimePermissionDataUnavailable);
+            }
             record_probe_issue(
                 issues,
                 status,
                 PermissionIssue::PackagePermissionDataUnavailable,
                 PermissionIssue::PackagePermissionDataMalformed,
             );
-            if !data.runtime_permissions_observed {
-                add_issue(issues, PermissionIssue::PackagePermissionDataUnavailable);
-            }
             let permissions = Observation::Available(data.permissions.clone());
             Ok((Some(data), permissions, status))
         }
@@ -1491,8 +1652,9 @@ fn read_application_app_ops(
     target: &PermissionProbeTarget<'_>,
     package_id: &str,
     issues: &mut Vec<PermissionIssue>,
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
 ) -> Result<(Observation<Vec<ApplicationAppOp>>, ProbeStatus), DeviceError> {
-    let (app_ops, status) = read_and_parse_permission_probe(
+    let (bytes, mut status) = run_permission_probe(
         target,
         AdbOperation::ReadApplicationAppOps {
             serial: target.serial,
@@ -1500,8 +1662,57 @@ fn read_application_app_ops(
             user_id: target.user_id.raw(),
             package_id,
         },
-        parse_app_ops,
+        PermissionProbeOperation::AppOpsQuery,
+        diagnostics,
     )?;
+    let app_ops = match bytes {
+        Observation::Available(bytes) => match parse_app_ops(&bytes) {
+            Ok(parsed) => {
+                if parsed.malformed_rows > 0 || parsed.ambiguous_rows > 0 {
+                    status = ProbeStatus::PartiallyParsed;
+                    set_last_permission_diagnostic(
+                        diagnostics,
+                        status,
+                        Some(bytes.len()),
+                        parsed.malformed_rows,
+                        parsed.ambiguous_rows,
+                    );
+                    if parsed.malformed_rows > 0 {
+                        add_issue(issues, PermissionIssue::AppOpsMalformed);
+                    }
+                    if parsed.ambiguous_rows > 0 {
+                        add_issue(issues, PermissionIssue::AppOpsAmbiguousRows);
+                    }
+                }
+                Observation::Available(parsed.operations)
+            }
+            Err(error) if error.code == DeviceErrorCode::OutputLimitExceeded => {
+                status = ProbeStatus::ResultLimitExceeded;
+                set_last_permission_diagnostic(diagnostics, status, Some(bytes.len()), 0, 0);
+                Observation::Unavailable
+            }
+            Err(error) if error.code == DeviceErrorCode::UnsupportedResponseFormat => {
+                status = ProbeStatus::UnsupportedFormat;
+                set_last_permission_diagnostic(diagnostics, status, Some(bytes.len()), 0, 0);
+                Observation::Unsupported
+            }
+            Err(error) if error.code == DeviceErrorCode::MalformedResponse => {
+                status = ProbeStatus::Malformed;
+                set_last_permission_diagnostic(
+                    diagnostics,
+                    status,
+                    Some(bytes.len()),
+                    error.malformed_rows,
+                    0,
+                );
+                Observation::Unknown
+            }
+            Err(error) => return Err(DeviceError::new(error.code)),
+        },
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unknown => Observation::Unknown,
+    };
     record_probe_issue(
         issues,
         status,
@@ -1517,6 +1728,7 @@ fn read_application_app_ops(
 fn read_accessibility_settings(
     target: &PermissionProbeTarget<'_>,
     issues: &mut Vec<PermissionIssue>,
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
 ) -> Result<(Observation<Vec<String>>, ProbeStatus), DeviceError> {
     let (value, status) = read_and_parse_permission_probe(
         target,
@@ -1526,6 +1738,8 @@ fn read_accessibility_settings(
             user_id: target.user_id.raw(),
             key: SecureSettingKey::EnabledAccessibilityServices,
         },
+        PermissionProbeOperation::AccessibilitySetting,
+        diagnostics,
         parse_enabled_components,
     )?;
     record_probe_issue(
@@ -1540,6 +1754,7 @@ fn read_accessibility_settings(
 fn read_notification_settings(
     target: &PermissionProbeTarget<'_>,
     issues: &mut Vec<PermissionIssue>,
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
 ) -> Result<(Observation<Vec<String>>, ProbeStatus), DeviceError> {
     let (value, status) = read_and_parse_permission_probe(
         target,
@@ -1549,6 +1764,8 @@ fn read_notification_settings(
             user_id: target.user_id.raw(),
             key: SecureSettingKey::EnabledNotificationListeners,
         },
+        PermissionProbeOperation::NotificationListenerSetting,
+        diagnostics,
         parse_enabled_components,
     )?;
     record_probe_issue(
@@ -1563,6 +1780,7 @@ fn read_notification_settings(
 fn read_device_admins(
     target: &PermissionProbeTarget<'_>,
     issues: &mut Vec<PermissionIssue>,
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
 ) -> Result<(Observation<Vec<String>>, ProbeStatus), DeviceError> {
     let (value, status) = read_and_parse_permission_probe(
         target,
@@ -1570,6 +1788,8 @@ fn read_device_admins(
             serial: target.serial,
             transport_id: target.transport_id,
         },
+        PermissionProbeOperation::DevicePolicyDump,
+        diagnostics,
         |bytes| parse_device_admin_components(bytes, target.user_id),
     )?;
     record_probe_issue(
@@ -1584,6 +1804,7 @@ fn read_device_admins(
 fn read_vpn_setting(
     target: &PermissionProbeTarget<'_>,
     issues: &mut Vec<PermissionIssue>,
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
 ) -> Result<(Observation<Option<String>>, ProbeStatus), DeviceError> {
     let (value, status) = read_and_parse_permission_probe(
         target,
@@ -1593,6 +1814,8 @@ fn read_vpn_setting(
             user_id: target.user_id.raw(),
             key: SecureSettingKey::AlwaysOnVpnApp,
         },
+        PermissionProbeOperation::AlwaysOnVpnSetting,
+        diagnostics,
         parse_always_on_vpn_package,
     )?;
     record_probe_issue(
@@ -1607,6 +1830,7 @@ fn read_vpn_setting(
 fn read_battery_exemptions(
     target: &PermissionProbeTarget<'_>,
     issues: &mut Vec<PermissionIssue>,
+    diagnostics: &mut Vec<PermissionProbeDiagnostic>,
 ) -> Result<(Observation<Vec<String>>, ProbeStatus), DeviceError> {
     let (value, status) = read_and_parse_permission_probe(
         target,
@@ -1614,6 +1838,8 @@ fn read_battery_exemptions(
             serial: target.serial,
             transport_id: target.transport_id,
         },
+        PermissionProbeOperation::DeviceIdleDump,
+        diagnostics,
         parse_device_idle_exemptions,
     )?;
     record_probe_issue(
@@ -1634,9 +1860,15 @@ fn record_probe_issue(
     match status {
         ProbeStatus::Unavailable => add_issue(issues, unavailable),
         ProbeStatus::Unsupported => add_issue(issues, PermissionIssue::PlatformOutputUnsupported),
+        ProbeStatus::UnsupportedFormat => {
+            add_issue(issues, PermissionIssue::ResponseFormatUnsupported)
+        }
         ProbeStatus::Malformed => add_issue(issues, malformed),
-        ProbeStatus::LimitExceeded => add_issue(issues, PermissionIssue::ResponseLimitReached),
-        ProbeStatus::Available => {}
+        ProbeStatus::ResponseLimitExceeded | ProbeStatus::ResultLimitExceeded => {
+            add_issue(issues, PermissionIssue::ResponseLimitReached)
+        }
+        ProbeStatus::TimedOut => add_issue(issues, PermissionIssue::ProbeTimedOut),
+        ProbeStatus::Available | ProbeStatus::PartiallyParsed => {}
     }
 }
 
@@ -1870,9 +2102,14 @@ fn build_battery_access(
 
 fn package_status_observation<T>(status: ProbeStatus) -> Observation<T> {
     match status {
-        ProbeStatus::Available | ProbeStatus::Malformed => Observation::Unknown,
-        ProbeStatus::Unavailable | ProbeStatus::LimitExceeded => Observation::Unavailable,
-        ProbeStatus::Unsupported => Observation::Unsupported,
+        ProbeStatus::Available | ProbeStatus::PartiallyParsed | ProbeStatus::Malformed => {
+            Observation::Unknown
+        }
+        ProbeStatus::Unsupported | ProbeStatus::UnsupportedFormat => Observation::Unsupported,
+        ProbeStatus::Unavailable
+        | ProbeStatus::ResponseLimitExceeded
+        | ProbeStatus::ResultLimitExceeded
+        | ProbeStatus::TimedOut => Observation::Unavailable,
     }
 }
 

@@ -16,6 +16,19 @@ const MAX_COMPONENTS: usize = 512;
 const MAX_DEVICE_IDLE_PACKAGES: usize = 4096;
 
 #[derive(Debug)]
+pub(crate) struct ParsedAppOps {
+    pub operations: Vec<ApplicationAppOp>,
+    pub malformed_rows: usize,
+    pub ambiguous_rows: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct AppOpsParseError {
+    pub code: DeviceErrorCode,
+    pub malformed_rows: usize,
+}
+
+#[derive(Debug)]
 pub(crate) struct ParsedPackagePermissions {
     pub permissions: Vec<ApplicationPermission>,
     pub accessibility_components: Vec<String>,
@@ -73,10 +86,10 @@ pub(crate) fn parse_package_permissions(
             continue;
         }
 
-        if trimmed == "Service Resolver Table:" {
+        if trimmed.eq_ignore_ascii_case("Service Resolver Table:") {
             resolver_table = Some("service");
             resolver_action = None;
-        } else if trimmed == "Receiver Resolver Table:" {
+        } else if trimmed.eq_ignore_ascii_case("Receiver Resolver Table:") {
             resolver_table = Some("receiver");
             resolver_action = None;
         } else if trimmed.ends_with(':') {
@@ -124,12 +137,12 @@ pub(crate) fn parse_package_permissions(
             }
         }
 
-        if trimmed == "requested permissions:" {
+        if trimmed.eq_ignore_ascii_case("requested permissions:") {
             requested_seen = true;
             section = Some((PermissionSection::Requested, indent, None));
             continue;
         }
-        if trimmed == "install permissions:" {
+        if trimmed.eq_ignore_ascii_case("install permissions:") {
             section = Some((PermissionSection::Install, indent, None));
             continue;
         }
@@ -138,7 +151,7 @@ pub(crate) fn parse_package_permissions(
             section = None;
             continue;
         }
-        if trimmed == "runtime permissions:" {
+        if trimmed.eq_ignore_ascii_case("runtime permissions:") {
             section = Some((PermissionSection::Runtime, indent, current_user));
             if current_user == Some(user_id.raw()) {
                 runtime_permissions_observed = true;
@@ -178,7 +191,7 @@ pub(crate) fn parse_package_permissions(
         runtime_permissions_observed = true;
     }
     if !package_seen || !requested_seen {
-        return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        return Err(DeviceError::new(DeviceErrorCode::UnsupportedResponseFormat));
     }
 
     accessibility_components.sort();
@@ -258,8 +271,12 @@ pub(crate) fn parse_package_permissions(
 }
 
 fn package_header(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix("Package [")?;
-    let end = rest.find(']')?;
+    let (rest, closing) = line
+        .strip_prefix("Package [")
+        .map(|rest| (rest, ']'))
+        .or_else(|| line.strip_prefix("Package {").map(|rest| (rest, '}')))
+        .or_else(|| line.strip_prefix("Package{").map(|rest| (rest, '}')))?;
+    let end = rest.find(closing)?;
     Some(&rest[..end])
 }
 
@@ -329,18 +346,20 @@ fn component_for_package(line: &str, package_id: &str) -> Option<String> {
     Some(candidate.to_owned())
 }
 
-pub(crate) fn parse_app_ops(bytes: &[u8]) -> Result<Vec<ApplicationAppOp>, DeviceError> {
-    let output = std::str::from_utf8(bytes)
-        .map_err(|_| DeviceError::new(DeviceErrorCode::MalformedResponse))?;
+pub(crate) fn parse_app_ops(bytes: &[u8]) -> Result<ParsedAppOps, AppOpsParseError> {
+    let output = std::str::from_utf8(bytes).map_err(|_| AppOpsParseError {
+        code: DeviceErrorCode::MalformedResponse,
+        malformed_rows: 0,
+    })?;
     let mut scope = PermissionEvidenceScope::ApplicationUid;
-    let mut operations = HashMap::<String, ApplicationAppOp>::new();
-    let mut saw_any_content = false;
+    let mut operations = HashMap::<(String, PermissionEvidenceScope), ApplicationAppOp>::new();
+    let mut malformed_rows = 0usize;
+    let mut ambiguous_rows = 0usize;
     for line in output.lines() {
         let mut value = line.trim();
         if value.is_empty() || value == "No operations." || value == "No operations" {
             continue;
         }
-        saw_any_content = true;
         if let Some(rest) = value.strip_prefix("Uid mode:") {
             scope = PermissionEvidenceScope::ApplicationUid;
             value = rest.trim();
@@ -355,11 +374,14 @@ pub(crate) fn parse_app_ops(bytes: &[u8]) -> Result<Vec<ApplicationAppOp>, Devic
             }
         }
 
-        let (raw_identifier, details) = value
-            .rsplit_once(": ")
-            .ok_or_else(|| DeviceError::new(DeviceErrorCode::MalformedResponse))?;
-        let identifier = canonical_app_op_identifier(raw_identifier)
-            .ok_or_else(|| DeviceError::new(DeviceErrorCode::MalformedResponse))?;
+        let Some((raw_identifier, details)) = value.rsplit_once(": ") else {
+            malformed_rows += 1;
+            continue;
+        };
+        let Some(identifier) = canonical_app_op_identifier(raw_identifier) else {
+            malformed_rows += 1;
+            continue;
+        };
         let mode_text = details.split(';').next().unwrap_or_default().trim();
         let mode = match mode_text.to_ascii_lowercase().as_str() {
             "allow" | "allowed" => AppOpsMode::Allowed,
@@ -380,22 +402,50 @@ pub(crate) fn parse_app_ops(bytes: &[u8]) -> Result<Vec<ApplicationAppOp>, Devic
             scope,
             evidence,
         };
-        if operations
-            .insert(identifier, operation)
-            .is_some_and(|previous| previous.mode != mode || previous.scope != scope)
-        {
-            return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        match operations.entry((identifier, scope)) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(operation);
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if entry.get().mode != mode && entry.get().mode != AppOpsMode::Unknown {
+                    entry.get_mut().mode = AppOpsMode::Unknown;
+                    ambiguous_rows += 1;
+                }
+            }
         }
         if operations.len() > MAX_APP_OP_ROWS {
-            return Err(DeviceError::new(DeviceErrorCode::OutputLimitExceeded));
+            return Err(AppOpsParseError {
+                code: DeviceErrorCode::OutputLimitExceeded,
+                malformed_rows: 0,
+            });
         }
     }
-    if saw_any_content && operations.is_empty() {
-        return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+    if operations.is_empty() && malformed_rows > 0 {
+        return Err(AppOpsParseError {
+            code: DeviceErrorCode::MalformedResponse,
+            malformed_rows,
+        });
     }
     let mut operations = operations.into_values().collect::<Vec<_>>();
-    operations.sort_by(|left, right| left.identifier.cmp(&right.identifier));
-    Ok(operations)
+    operations.sort_by(|left, right| {
+        left.identifier
+            .cmp(&right.identifier)
+            .then_with(|| app_op_scope_order(left.scope).cmp(&app_op_scope_order(right.scope)))
+    });
+    Ok(ParsedAppOps {
+        operations,
+        malformed_rows,
+        ambiguous_rows,
+    })
+}
+
+const fn app_op_scope_order(scope: PermissionEvidenceScope) -> u8 {
+    match scope {
+        PermissionEvidenceScope::Package => 0,
+        PermissionEvidenceScope::ApplicationUid => 1,
+        PermissionEvidenceScope::SelectedProfile => 2,
+        PermissionEvidenceScope::DeviceWide => 3,
+    }
 }
 
 fn canonical_app_op_identifier(value: &str) -> Option<String> {
@@ -419,13 +469,16 @@ pub(crate) fn app_op_mode<'a>(
     operations: &'a [ApplicationAppOp],
     expected: &str,
 ) -> Option<&'a ApplicationAppOp> {
-    operations.iter().find(|operation| {
-        let identifier = operation
-            .identifier
-            .strip_prefix("android:")
-            .unwrap_or(&operation.identifier);
-        identifier.eq_ignore_ascii_case(expected)
-    })
+    operations
+        .iter()
+        .filter(|operation| {
+            let identifier = operation
+                .identifier
+                .strip_prefix("android:")
+                .unwrap_or(&operation.identifier);
+            identifier.eq_ignore_ascii_case(expected)
+        })
+        .min_by_key(|operation| app_op_scope_order(operation.scope))
 }
 
 pub(crate) fn parse_enabled_components(bytes: &[u8]) -> Result<Vec<String>, DeviceError> {
@@ -504,7 +557,7 @@ pub(crate) fn parse_device_admin_components(
         }
     }
     if !saw_user {
-        return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        return Err(DeviceError::new(DeviceErrorCode::UnsupportedResponseFormat));
     }
     components.sort();
     components.dedup();
@@ -544,7 +597,7 @@ pub(crate) fn parse_device_idle_exemptions(bytes: &[u8]) -> Result<Vec<String>, 
         }
     }
     if !saw_user_apps || !saw_system_apps {
-        return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        return Err(DeviceError::new(DeviceErrorCode::UnsupportedResponseFormat));
     }
     let mut packages = packages.into_iter().collect::<Vec<_>>();
     packages.sort();
@@ -584,6 +637,7 @@ fn valid_package_id(value: &str) -> bool {
 mod tests {
     use sairtrace_core::{
         application::AndroidUserId,
+        device::DeviceErrorCode,
         permission::{
             AppOpsMode, PermissionEvidenceScope, PermissionGrantState, PermissionRequestState,
         },
@@ -593,6 +647,9 @@ mod tests {
         app_op_mode, parse_always_on_vpn_package, parse_app_ops, parse_device_admin_components,
         parse_device_idle_exemptions, parse_enabled_components, parse_package_permissions,
     };
+
+    const ONEUI_ANDROID_13_APPOPS: &str =
+        include_str!("../tests/fixtures/oneui-android13-appops-duplicates.txt");
 
     const PACKAGE_DUMP: &str = r#"Package [com.example.app] (abcd):
   requested permissions:
@@ -658,34 +715,112 @@ mod tests {
     }
 
     #[test]
-    fn missing_requested_permission_section_is_malformed_not_denied() {
+    fn missing_requested_permission_section_is_unsupported_not_denied() {
         let result = parse_package_permissions(
             b"Package [com.example.app] (abcd):\n  User 0:\n",
             "com.example.app",
             AndroidUserId::from_raw(0),
         );
-        assert!(result.is_err());
+        assert_eq!(
+            result
+                .expect_err("unrecognized response shape stays unsupported")
+                .code,
+            DeviceErrorCode::UnsupportedResponseFormat
+        );
+    }
+
+    #[test]
+    fn package_dump_parser_accepts_android_and_oem_delimiters_and_heading_case() {
+        let parsed = parse_package_permissions(
+            b"Package {com.example.app} (abcd):\n  Requested Permissions:\n    android.permission.INTERNET\n  User 0:\n    Runtime Permissions:\n",
+            "com.example.app",
+            AndroidUserId::from_raw(0),
+        )
+        .expect("supported brace header and heading case");
+        assert!(parsed.runtime_permissions_observed);
+        assert!(parsed.permissions.iter().any(|permission| {
+            permission.identifier == "android.permission.INTERNET"
+                && permission.request_state == PermissionRequestState::Requested
+        }));
     }
 
     #[test]
     fn appops_default_and_foreground_modes_remain_distinct() {
         let output = b"Uid mode: SYSTEM_ALERT_WINDOW: default; rejectTime=+1s\nGET_USAGE_STATS: foreground; time=+2s\n";
-        let operations = parse_app_ops(output).expect("valid appops output");
+        let parsed = parse_app_ops(output).expect("valid appops output");
         assert_eq!(
-            app_op_mode(&operations, "SYSTEM_ALERT_WINDOW").map(|entry| entry.mode),
+            app_op_mode(&parsed.operations, "SYSTEM_ALERT_WINDOW").map(|entry| entry.mode),
             Some(AppOpsMode::Default)
         );
         assert_eq!(
-            app_op_mode(&operations, "GET_USAGE_STATS").map(|entry| entry.mode),
+            app_op_mode(&parsed.operations, "GET_USAGE_STATS").map(|entry| entry.mode),
             Some(AppOpsMode::Foreground)
         );
-        assert_eq!(operations[0].scope, PermissionEvidenceScope::ApplicationUid);
+        assert_eq!(
+            parsed.operations[0].scope,
+            PermissionEvidenceScope::ApplicationUid
+        );
+        assert_eq!(parsed.malformed_rows, 0);
+        assert_eq!(parsed.ambiguous_rows, 0);
+    }
+
+    #[test]
+    fn sanitized_oneui_android_13_duplicates_preserve_good_rows_and_mark_conflicts_unknown() {
+        let parsed = parse_app_ops(ONEUI_ANDROID_13_APPOPS.as_bytes())
+            .expect("legitimate duplicate mode rows remain partially usable");
+        assert_eq!(parsed.malformed_rows, 0);
+        assert_eq!(parsed.ambiguous_rows, 3);
+        assert_eq!(parsed.operations.len(), 4);
+        assert_eq!(
+            app_op_mode(&parsed.operations, "CAMERA").map(|entry| entry.mode),
+            Some(AppOpsMode::Unknown)
+        );
+        assert_eq!(
+            app_op_mode(&parsed.operations, "READ_CONTACTS").map(|entry| entry.mode),
+            Some(AppOpsMode::Ignored)
+        );
+    }
+
+    #[test]
+    fn appops_rows_with_explicit_package_and_uid_scopes_remain_separate() {
+        let parsed = parse_app_ops(
+            b"Uid mode: SYSTEM_ALERT_WINDOW: allow\nPackage mode: SYSTEM_ALERT_WINDOW: ignore\n",
+        )
+        .expect("different AppOps scopes are separate observations");
+        assert_eq!(parsed.operations.len(), 2);
+        assert_eq!(
+            app_op_mode(&parsed.operations, "SYSTEM_ALERT_WINDOW").map(|entry| entry.mode),
+            Some(AppOpsMode::Ignored)
+        );
+        assert_eq!(
+            app_op_mode(&parsed.operations, "SYSTEM_ALERT_WINDOW").map(|entry| entry.scope),
+            Some(PermissionEvidenceScope::Package)
+        );
+    }
+
+    #[test]
+    fn malformed_appops_rows_are_counted_without_discarding_valid_rows() {
+        let parsed =
+            parse_app_ops(b"Uid mode: CAMERA: allow\nnot an appops row\nREAD_CONTACTS: ignore\n")
+                .expect("valid rows survive an isolated malformed row");
+        assert_eq!(parsed.malformed_rows, 1);
+        assert_eq!(parsed.operations.len(), 2);
+        assert!(
+            parsed
+                .operations
+                .iter()
+                .any(|operation| operation.identifier.eq_ignore_ascii_case("CAMERA"))
+        );
     }
 
     #[test]
     fn malformed_appops_modes_and_operation_names_fail_closed() {
-        assert!(parse_app_ops(b"SYSTEM_ALERT_WINDOW allow").is_err());
-        assert!(parse_app_ops(b"bad name: allow").is_err());
+        let missing_delimiter = parse_app_ops(b"SYSTEM_ALERT_WINDOW allow")
+            .expect_err("unrecognized row is rejected when no usable rows remain");
+        assert_eq!(missing_delimiter.malformed_rows, 1);
+        let invalid_identifier = parse_app_ops(b"bad name: allow")
+            .expect_err("invalid operation name is rejected when no usable rows remain");
+        assert_eq!(invalid_identifier.malformed_rows, 1);
         assert!(parse_app_ops(&[0xff]).is_err());
     }
 

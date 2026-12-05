@@ -181,6 +181,23 @@ export type SpecialAccessObservation = {
   activeComponents: Observation<string[]>;
   evidence: PermissionEvidence[];
 };
+export type PermissionProbeDiagnostic = {
+  operation: string;
+  outcome:
+    | "available"
+    | "partiallyParsed"
+    | "unavailable"
+    | "unsupported"
+    | "unsupportedFormat"
+    | "malformed"
+    | "responseLimitExceeded"
+    | "resultLimitExceeded"
+    | "timedOut";
+  responseBytes: number | null;
+  maxOutputBytes: number;
+  malformedRows: number;
+  ambiguousRows: number;
+};
 export type ApplicationPermissionReport = {
   deviceId: number;
   sessionRevision: number;
@@ -191,6 +208,7 @@ export type ApplicationPermissionReport = {
   specialAccess: SpecialAccessObservation[];
   completeness: "complete" | "partial";
   issues: string[];
+  diagnostics: PermissionProbeDiagnostic[];
   limitations: string[];
 };
 

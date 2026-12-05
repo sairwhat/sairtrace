@@ -1633,14 +1633,40 @@ main:focus-visible {
 
 .app-ops-list > ul > li,
 .permission-limitations > li,
-.permission-issue-list {
+.permission-issue-list,
+.permission-issue-list li,
+.permission-diagnostics li {
   color: var(--st-ink-muted);
   font-size: 10px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
+.permission-issue-list,
+.permission-diagnostics {
+  margin-top: 10px;
+}
+
+.permission-issue-list h4,
+.permission-diagnostics h4 {
+  margin-bottom: 5px;
+}
+
+.permission-issue-list ul,
+.permission-diagnostics ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+
 .app-ops-list code {
+  color: var(--st-ink);
+  font-size: 10px;
+}
+
+.permission-diagnostics code,
+.permission-issue-list code {
   color: var(--st-ink);
   font-size: 10px;
 }

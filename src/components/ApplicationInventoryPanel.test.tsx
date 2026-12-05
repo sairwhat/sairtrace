@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ApplicationPermissionReport } from "../applicationApi";
 
 const { listApplicationUsers, readApplicationInventory, readApplicationMetadata, readApplicationPermissions, cancelDeviceOperation } = vi.hoisted(() => ({
   listApplicationUsers: vi.fn(),
@@ -63,7 +64,7 @@ function singleApplicationInventory(packageId = "com.example.permissions", sessi
   };
 }
 
-function permissionReport(packageId = "com.example.permissions", sessionRevision = 4) {
+function permissionReport(packageId = "com.example.permissions", sessionRevision = 4): ApplicationPermissionReport {
   return {
     deviceId: 9,
     sessionRevision,
@@ -132,6 +133,14 @@ function permissionReport(packageId = "com.example.permissions", sessionRevision
     ],
     completeness: "partial",
     issues: ["platformOutputUnsupported"],
+    diagnostics: [{
+      operation: "appOpsQuery",
+      outcome: "available",
+      responseBytes: 1024,
+      maxOutputBytes: 65536,
+      malformedRows: 0,
+      ambiguousRows: 0,
+    }],
     limitations: ["batteryOptimizationListIsDeviceWide", "alwaysOnVpnConfigurationDoesNotProveActiveTunnel"],
   };
 }
@@ -312,6 +321,64 @@ describe("application inventory", () => {
     expect(screen.getAllByText("AppOps: Not applicable").length).toBeGreaterThan(0);
     expect(screen.getByText("Capability declared: Not applicable")).toBeTruthy();
     expect(screen.getByText(/AppOps Default is not proof of allow or deny/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Technical diagnostics" })).toBeTruthy();
+    expect(screen.getByLabelText("Technical inspection diagnostics").textContent)
+      .toContain("appOpsQuery: available; 1.0 KiB of 64.0 KiB maximum");
+  });
+
+  it("explains bounded and ambiguous probe results without exposing them as denials", async () => {
+    const user = userEvent.setup();
+    const report = permissionReport();
+    report.issues = ["responseLimitReached", "appOpsAmbiguousRows"];
+    report.diagnostics = [
+      {
+        operation: "packagePermissionDump",
+        outcome: "responseLimitExceeded",
+        responseBytes: null,
+        maxOutputBytes: 4194304,
+        malformedRows: 0,
+        ambiguousRows: 0,
+      },
+      {
+        operation: "appOpsQuery",
+        outcome: "partiallyParsed",
+        responseBytes: 2048,
+        maxOutputBytes: 65536,
+        malformedRows: 0,
+        ambiguousRows: 2,
+      },
+    ];
+    readApplicationInventory.mockResolvedValue(singleApplicationInventory());
+    readApplicationPermissions.mockResolvedValue(report);
+    render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
+    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+    await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
+    await user.click(screen.getByText("Permissions and special access"));
+    await user.click(screen.getByRole("button", { name: "Inspect permissions" }));
+
+    expect(await screen.findByText(/responseLimitReached/)).toBeTruthy();
+    expect(screen.getByText(/response byte limit reached; ADB transfer stopped/)).toBeTruthy();
+    expect(screen.getByText(/conflicting row\(s\)/)).toBeTruthy();
+  });
+
+  it("explains unavailable and unsupported permission sections in Simple Mode", async () => {
+    const user = userEvent.setup();
+    const report = permissionReport();
+    report.issues = ["responseLimitReached", "responseFormatUnsupported"];
+    readApplicationInventory.mockResolvedValue(singleApplicationInventory());
+    readApplicationPermissions.mockResolvedValue(report);
+    render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="simple" />);
+    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+    await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
+    await user.click(screen.getByText("Permissions and special access"));
+    await user.click(screen.getByRole("button", { name: "Inspect permissions" }));
+
+    const notes = screen.getByLabelText("Inspection notes").textContent ?? "";
+    expect(notes).toContain("An inspection response exceeded its safety limit");
+    expect(notes).toContain("Android returned a format this version does not recognize");
+    expect(notes).not.toContain("responseLimitReached");
   });
 
   it("discards a permission report after the selected transport session changes", async () => {

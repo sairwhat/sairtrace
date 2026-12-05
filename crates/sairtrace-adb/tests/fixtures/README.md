@@ -1,0 +1,3 @@
+# ADB response fixtures
+
+`oneui-android13-appops-duplicates.txt` is a sanitized, non-contiguous excerpt of the authorized Galaxy A71 Android 13 response to the fixed read-only `cmd appops get --user <user> <package>` operation. It retains only selected operation names and mode values needed to test conflicting duplicate rows; omitted rows and surrounding text are not represented. Package identifiers, serials, UIDs, timestamps, and all unrelated response text are omitted. The excerpt is real device evidence; it is not a complete command transcript and must not be used as a simulated inventory or scan result.

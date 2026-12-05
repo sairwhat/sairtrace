@@ -19,7 +19,8 @@ const MAX_PACKAGE_DUMP_OUTPUT: usize = 16 * 1024 * 1024;
 const MAX_LAUNCHER_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_APK_PATH_OUTPUT: usize = 16 * 1024;
 const MAX_APK_OUTPUT: usize = 64 * 1024 * 1024;
-const MAX_PERMISSION_PACKAGE_OUTPUT: usize = 2 * 1024 * 1024;
+// Bounded at 4 MiB after a legitimate Galaxy A71 Android 13 package dump measured 2.41 MiB.
+const MAX_PERMISSION_PACKAGE_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_PERMISSION_POLICY_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_PERMISSION_IDLE_OUTPUT: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -805,7 +806,7 @@ mod tests {
                 "deviceidle"
             ]
         );
-        assert!(dump.max_output_bytes() <= 2 * 1024 * 1024);
+        assert_eq!(dump.max_output_bytes(), 4 * 1024 * 1024);
         assert!(policy.max_output_bytes() <= 2 * 1024 * 1024);
         assert!(idle.max_output_bytes() <= 1024 * 1024);
     }

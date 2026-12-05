@@ -209,6 +209,47 @@ Branch: `feature/phase-5-permission-analysis`; implementation commit `d77ca1e`. 
 
 The real-device evidence covers only the primary profile on this Galaxy A71 / Android 13. Five grant states and two special-access states remained unknown/unavailable/unsupported; they were not interpreted as denied. Other profiles, Android versions, OEMs and host/device combinations remain unverified. Package-specific AppOps may be UID-shared, service declaration text can be incomplete, battery exemption evidence is device-wide, and an always-on VPN setting does not establish an active tunnel. The owner has not yet accepted the Phase 5 interface or authorized a merge. No GitHub Actions were triggered, no dependencies were installed or reinstalled, and no release build/installer was attempted. The transient live-smoke harness was removed after verification.
 
+## Phase 5 stabilization and ADB compatibility sweep (2026-12-05)
+
+Branch: `feature/phase-5-permission-analysis`. Phase 5 remains unapproved and unmerged; this authorized stabilization pass does not record acceptance. The sweep used ADB 1.0.41 / Platform-Tools 37.0.3, the typed `AdbDeviceService` permission API, the authorized Galaxy A71 running Android 13 / API 33, the current selected USB session, and primary profile (user 0). It made read-only requests only. The transient sweep harness was removed. No serial, transport ID, UID, raw device output, or user data was retained.
+
+The sweep selected six representative entries by display/category: Chrome, Google Play services (large application), Calendar, Android Settings, the core Android package, and Samsung Wallpaper services. It ran once in sequence. The elapsed value is wall-clock time around each typed service request, including any profile-context probes not served from the short-lived cache. This is a six-sample diagnostic sweep, not a performance benchmark or statistical distribution. Response bytes are stdout sizes reported by completed bounded probes; over-limit probes report size unknown because the child is stopped and its partial output is discarded.
+
+| Sample | Package permission dump | AppOps query | Typed report elapsed | Result |
+| --- | ---: | ---: | ---: | --- |
+| Chrome | 171,276 B of 4 MiB | 1,505 B of 64 KiB | 1,176 ms | Partial; three conflicting duplicate AppOps rows were made unknown; other parsed rows remained available. The reported Chrome response-limit error was not reproduced on this current build. |
+| Google Play services | 2,413,992 B of 4 MiB | 2,216 B of 64 KiB | 684 ms | Partial; expected runtime-permission section absent, so runtime grants remain unknown; one conflicting AppOps row was made unknown. This package dump exceeded the former 2 MiB cap by 316,840 bytes. |
+| Calendar | 100,126 B of 4 MiB | 325 B of 64 KiB | 430 ms | Partial due to unknown/unobservable permission or special-access state; no parser issue. |
+| Android Settings | 548,317 B of 4 MiB | 658 B of 64 KiB | 508 ms | Partial due to unknown/unobservable state; no parser issue. |
+| Core Android package | 662,334 B of 4 MiB | 1,720 B of 64 KiB | 489 ms | Partial; one conflicting AppOps row was made unknown; other rows remained available. |
+| Samsung Wallpaper services | 32,104 B of 4 MiB | 157 B of 64 KiB | 461 ms | Partial due to unknown/unobservable state; no parser issue. |
+
+Six of six service calls returned a report; all six retained package-permission and AppOps observations. Zero of six reports were complete because unknown permission/special-access evidence remained. Three of six had conflicting AppOps duplicate rows, and the large Google Play services response also omitted a runtime-permission section. No permission was inferred denied from these cases. Thus all six reports being partial is not a parser failure rate: independent sections parsed, while unknown evidence correctly kept completeness partial.
+
+The former 2 MiB limit failure class was reproduced with a real, legitimate 2,413,992-byte package response before the cap was raised to 4 MiB. The exact Chrome limit error was not reproduced; the current Chrome package response is about 171 KiB and its AppOps response about 1.5 KiB. Do not assume the original report was Chrome's package dump without its former Advanced Mode operation diagnostic. The system-application format error was reproduced before the parser fix on `cmd appops get --user <user> <package>`: Android 13 repeated selected operation names in UID scope with conflicting modes (for example, foreground and allow). The old parser rejected the whole response; the updated parser preserves unrelated rows and marks the conflicting operation unknown. The sampled core Android package dump itself parsed.
+
+The sanitized, non-contiguous real-device AppOps excerpt in `crates/sairtrace-adb/tests/fixtures/oneui-android13-appops-duplicates.txt` is covered by a regression test. Additional tests cover bracket/brace package headings, case variation, explicit package versus UID scopes, malformed row preservation, unsupported response shape, byte/parsed-result caps, timeouts/cancellation, session binding, and independent available sections after a capped response. No fixture is reported as a device scan.
+
+| Audit measurement | Result and bound |
+| --- | --- |
+| A71 profile / inventory setup | 40 B `pm list users` in 161 ms (64 KiB cap); 42,029 B package list in 175 ms (4 MiB cap); 4,691 B launcher query in 107 ms (2 MiB cap); 475 packages. |
+| Batched inventory package dump | 10,133,421 B in 1,260 ms (16 MiB cap), about 60.4% of the fixed cap. It succeeded in this run; larger inventories can still produce a partial inventory. |
+| Profile-wide permission context | Accessibility setting 2 B; notification listeners 318 B; device policy 25,012 B (2 MiB cap); always-on VPN setting 6 B; device idle 12,135 B (1 MiB cap). All completed under their bounds. |
+| APK metadata service bounds audited, not re-exercised | Existing caps remain 64 MiB per APK, up to 16 paths / 128 MiB aggregate, 10,000 ZIP entries, 4 MiB central directory/signing block, 2 MiB AAPT2 badging, 8 MiB AAPT2 resources, 20-second AAPT2 child timeout, 1 MiB icon entry and 256 KiB icon result. These parser/decompression bounds remain in force; larger legitimate apps can return limit/unavailable states. No device APK was retained or added. |
+
+The inventory audit found `parse_optional_output` still collapses optional package-detail/launcher output-limit, command, and parser failures into generic unavailable issues while keeping the package list. The 16 MiB inventory dump cap has about 5.9 MiB headroom over this device's measured dump; it was not changed without more device data. Typed inventory error provenance remains technical debt. APK output and archive limits are explicit and unchanged; Phase 4's separate known icon fidelity/extraction-state limitations remain. No raw response, identifier or certificate from the device was added as a fixture.
+
+| Local verification | Result |
+| --- | --- |
+| `cargo fmt --all` and `cargo fmt --all -- --check` | Passed. |
+| `cargo test -p sairtrace-adb --locked --offline --jobs 1 -- --test-threads=1` | Passed: 63 adapter tests, zero failures. |
+| `cargo clippy --workspace --all-targets --locked --offline --jobs 1 -- -D warnings` | Passed with warnings denied. |
+| `cargo test --workspace --locked --offline --jobs 1 -- --test-threads=1` | Passed: 78 Rust unit tests total (63 ADB, 13 APK, 1 core, 1 Tauri); zero failures. Doc-test targets also passed with zero tests. |
+| `pnpm.cmd check` | Passed: ESLint, TypeScript, 26 frontend tests across 4 files, and Vite production build. |
+| `pnpm.cmd tauri build --debug --no-bundle` | Passed incrementally; native Windows Tauri debug executable built using the process-scoped low-memory Cargo settings and existing dependency/build caches. |
+
+All Rust build/test commands used `CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, and `CARGO_PROFILE_DEV_DEBUG=0`; Tauri build used the existing `C:\Android` SDK path. GitHub Actions were not triggered. Dependencies were not installed or reinstalled and no clean build was run. The owner should retry the existing UI flow and inspect Advanced Mode diagnostics if the Chrome limit error recurs. Phase 5 acceptance and merge authorization remain pending.
+
 ## Gate report
 
 Record exact commands, exit statuses, test counts, relevant commit, platform/tool versions, manual steps, skipped tests and blockers. A fixture pass is not a hardware pass. Release requires clean-machine setup, security review and validated supported matrix.

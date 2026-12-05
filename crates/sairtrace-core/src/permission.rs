@@ -49,7 +49,7 @@ pub enum PermissionEvidenceSource {
     DeviceIdleController,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PermissionEvidenceScope {
     Package,
     SelectedProfile,
@@ -127,8 +127,10 @@ pub enum PermissionReportCompleteness {
 pub enum PermissionIssue {
     PackagePermissionDataUnavailable,
     PackagePermissionDataMalformed,
+    RuntimePermissionDataUnavailable,
     AppOpsUnavailable,
     AppOpsMalformed,
+    AppOpsAmbiguousRows,
     AppOpsUnsupported,
     AccessibilitySettingsUnavailable,
     AccessibilitySettingsMalformed,
@@ -141,7 +143,45 @@ pub enum PermissionIssue {
     BatteryOptimizationDataUnavailable,
     BatteryOptimizationDataMalformed,
     PlatformOutputUnsupported,
+    ResponseFormatUnsupported,
+    ProbeTimedOut,
     ResponseLimitReached,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionProbeOperation {
+    PackagePermissionDump,
+    AppOpsQuery,
+    AccessibilitySetting,
+    NotificationListenerSetting,
+    DevicePolicyDump,
+    AlwaysOnVpnSetting,
+    DeviceIdleDump,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionProbeOutcome {
+    Available,
+    PartiallyParsed,
+    Unavailable,
+    Unsupported,
+    UnsupportedFormat,
+    Malformed,
+    ResponseLimitExceeded,
+    ResultLimitExceeded,
+    TimedOut,
+}
+
+/// Safe technical details about one bounded probe. Raw ADB output is never retained here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionProbeDiagnostic {
+    pub operation: PermissionProbeOperation,
+    pub outcome: PermissionProbeOutcome,
+    /// Exact stdout size when the child completed within its bound.
+    pub response_bytes: Option<usize>,
+    pub max_output_bytes: usize,
+    pub malformed_rows: usize,
+    pub ambiguous_rows: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +204,7 @@ pub struct ApplicationPermissionReport {
     pub special_access: Vec<SpecialAccessObservation>,
     pub completeness: PermissionReportCompleteness,
     pub issues: Vec<PermissionIssue>,
+    pub diagnostics: Vec<PermissionProbeDiagnostic>,
     pub limitations: Vec<PermissionReportLimitation>,
 }
 

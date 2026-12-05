@@ -294,10 +294,16 @@ fn insert_dump_entry(
 }
 
 fn package_header(line: &str) -> Result<Option<String>, DeviceError> {
-    let Some(start) = line.trim_start().strip_prefix("Package [") else {
+    let line = line.trim_start();
+    let Some((start, closing)) = line
+        .strip_prefix("Package [")
+        .map(|rest| (rest, ']'))
+        .or_else(|| line.strip_prefix("Package {").map(|rest| (rest, '}')))
+        .or_else(|| line.strip_prefix("Package{").map(|rest| (rest, '}')))
+    else {
         return Ok(None);
     };
-    let Some((package_id, _)) = start.split_once(']') else {
+    let Some((package_id, _)) = start.split_once(closing) else {
         return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
     };
     if !valid_package_id(package_id) {
@@ -547,6 +553,19 @@ mod tests {
             work_profile["com.example.user"].enabled_state,
             ApplicationEnabledState::Disabled
         );
+    }
+
+    #[test]
+    fn package_dump_accepts_bracket_and_brace_package_headers() {
+        let dump = b"Packages:\n  Package {com.example.braced} (abc):\n    versionName=1.0\n    flags=[ HAS_CODE ]\n    User 0: installed=true enabled=1\n  Package{com.example.compact} (def):\n    flags=[ SYSTEM ]\n    User 0: installed=true enabled=1\n";
+        let entries = parse_package_dump(dump, AndroidUserId::from_raw(0))
+            .expect("Android and OEM package header delimiters");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries["com.example.braced"].kind,
+            ApplicationKind::ThirdParty
+        );
+        assert_eq!(entries["com.example.compact"].kind, ApplicationKind::System);
     }
 
     #[test]

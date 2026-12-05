@@ -173,6 +173,7 @@ pub enum DeviceErrorCode {
     Cancelled,
     OutputLimitExceeded,
     MalformedResponse,
+    UnsupportedResponseFormat,
     TooManyDevices,
     TooManyUsers,
     NoSuchDevice,
@@ -221,10 +222,13 @@ impl DeviceError {
             DeviceErrorCode::TimedOut => "ADB did not respond before the request timed out.",
             DeviceErrorCode::Cancelled => "The ADB request was cancelled.",
             DeviceErrorCode::OutputLimitExceeded => {
-                "ADB returned more data than this operation allows. The response was discarded."
+                "ADB stopped reading because this response exceeded its safety limit. Affected details are unavailable; inspect other available sections or refresh."
             }
             DeviceErrorCode::MalformedResponse => {
-                "ADB returned data that did not match the expected response format."
+                "ADB returned data in an unexpected format. Affected details remain unknown, and no permission denial is inferred."
+            }
+            DeviceErrorCode::UnsupportedResponseFormat => {
+                "Android returned a response format this version cannot interpret. Affected details remain unsupported, not denied."
             }
             DeviceErrorCode::TooManyDevices => {
                 "ADB reported more devices than this application can safely display."

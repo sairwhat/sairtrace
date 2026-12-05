@@ -20,7 +20,8 @@ use sairtrace_core::device::{
 use sairtrace_core::permission::{
     AppOpsMode, ApplicationAppOp, ApplicationPermission, ApplicationPermissionReport,
     ApplicationPermissionService, PermissionEvidence, PermissionEvidenceScope,
-    PermissionEvidenceSource, PermissionGrantState, PermissionIssue, PermissionReportCompleteness,
+    PermissionEvidenceSource, PermissionGrantState, PermissionIssue, PermissionProbeDiagnostic,
+    PermissionProbeOperation, PermissionProbeOutcome, PermissionReportCompleteness,
     PermissionReportLimitation, PermissionRequestState, SpecialAccessKind,
     SpecialAccessObservation, SpecialAccessState,
 };
@@ -286,6 +287,7 @@ impl From<DeviceError> for UiError {
             DeviceErrorCode::Cancelled => "cancelled",
             DeviceErrorCode::OutputLimitExceeded => "outputLimitExceeded",
             DeviceErrorCode::MalformedResponse => "malformedResponse",
+            DeviceErrorCode::UnsupportedResponseFormat => "unsupportedResponseFormat",
             DeviceErrorCode::TooManyDevices => "tooManyDevices",
             DeviceErrorCode::TooManyUsers => "tooManyUsers",
             DeviceErrorCode::NoSuchDevice => "noSuchDevice",
@@ -724,7 +726,32 @@ struct ApplicationPermissionReportDto {
     special_access: Vec<SpecialAccessObservationDto>,
     completeness: &'static str,
     issues: Vec<&'static str>,
+    diagnostics: Vec<PermissionProbeDiagnosticDto>,
     limitations: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionProbeDiagnosticDto {
+    operation: &'static str,
+    outcome: &'static str,
+    response_bytes: Option<usize>,
+    max_output_bytes: usize,
+    malformed_rows: usize,
+    ambiguous_rows: usize,
+}
+
+impl From<PermissionProbeDiagnostic> for PermissionProbeDiagnosticDto {
+    fn from(diagnostic: PermissionProbeDiagnostic) -> Self {
+        Self {
+            operation: permission_probe_operation_name(diagnostic.operation),
+            outcome: permission_probe_outcome_name(diagnostic.outcome),
+            response_bytes: diagnostic.response_bytes,
+            max_output_bytes: diagnostic.max_output_bytes,
+            malformed_rows: diagnostic.malformed_rows,
+            ambiguous_rows: diagnostic.ambiguous_rows,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -787,6 +814,7 @@ impl From<ApplicationPermissionReport> for ApplicationPermissionReportDto {
                 .into_iter()
                 .map(permission_issue_name)
                 .collect(),
+            diagnostics: report.diagnostics.into_iter().map(Into::into).collect(),
             limitations: report
                 .limitations
                 .into_iter()
@@ -923,8 +951,10 @@ fn permission_issue_name(issue: PermissionIssue) -> &'static str {
     match issue {
         PermissionIssue::PackagePermissionDataUnavailable => "packagePermissionDataUnavailable",
         PermissionIssue::PackagePermissionDataMalformed => "packagePermissionDataMalformed",
+        PermissionIssue::RuntimePermissionDataUnavailable => "runtimePermissionDataUnavailable",
         PermissionIssue::AppOpsUnavailable => "appOpsUnavailable",
         PermissionIssue::AppOpsMalformed => "appOpsMalformed",
+        PermissionIssue::AppOpsAmbiguousRows => "appOpsAmbiguousRows",
         PermissionIssue::AppOpsUnsupported => "appOpsUnsupported",
         PermissionIssue::AccessibilitySettingsUnavailable => "accessibilitySettingsUnavailable",
         PermissionIssue::AccessibilitySettingsMalformed => "accessibilitySettingsMalformed",
@@ -941,7 +971,35 @@ fn permission_issue_name(issue: PermissionIssue) -> &'static str {
         PermissionIssue::BatteryOptimizationDataUnavailable => "batteryOptimizationDataUnavailable",
         PermissionIssue::BatteryOptimizationDataMalformed => "batteryOptimizationDataMalformed",
         PermissionIssue::PlatformOutputUnsupported => "platformOutputUnsupported",
+        PermissionIssue::ResponseFormatUnsupported => "responseFormatUnsupported",
+        PermissionIssue::ProbeTimedOut => "probeTimedOut",
         PermissionIssue::ResponseLimitReached => "responseLimitReached",
+    }
+}
+
+fn permission_probe_operation_name(operation: PermissionProbeOperation) -> &'static str {
+    match operation {
+        PermissionProbeOperation::PackagePermissionDump => "packagePermissionDump",
+        PermissionProbeOperation::AppOpsQuery => "appOpsQuery",
+        PermissionProbeOperation::AccessibilitySetting => "accessibilitySetting",
+        PermissionProbeOperation::NotificationListenerSetting => "notificationListenerSetting",
+        PermissionProbeOperation::DevicePolicyDump => "devicePolicyDump",
+        PermissionProbeOperation::AlwaysOnVpnSetting => "alwaysOnVpnSetting",
+        PermissionProbeOperation::DeviceIdleDump => "deviceIdleDump",
+    }
+}
+
+fn permission_probe_outcome_name(outcome: PermissionProbeOutcome) -> &'static str {
+    match outcome {
+        PermissionProbeOutcome::Available => "available",
+        PermissionProbeOutcome::PartiallyParsed => "partiallyParsed",
+        PermissionProbeOutcome::Unavailable => "unavailable",
+        PermissionProbeOutcome::Unsupported => "unsupported",
+        PermissionProbeOutcome::UnsupportedFormat => "unsupportedFormat",
+        PermissionProbeOutcome::Malformed => "malformed",
+        PermissionProbeOutcome::ResponseLimitExceeded => "responseLimitExceeded",
+        PermissionProbeOutcome::ResultLimitExceeded => "resultLimitExceeded",
+        PermissionProbeOutcome::TimedOut => "timedOut",
     }
 }
 

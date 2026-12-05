@@ -292,6 +292,9 @@ impl ProcessExecutor for FakeExecutor {
             .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
             .pop_front()
             .ok_or_else(|| DeviceError::new(DeviceErrorCode::Internal))?;
+        if reply.stdout.len() > operation.max_output_bytes() {
+            return Err(DeviceError::new(DeviceErrorCode::OutputLimitExceeded));
+        }
         Ok(ProcessOutput {
             stdout: reply.stdout,
             stderr: Vec::new(),
@@ -896,12 +899,34 @@ fn application_inventory_is_batched_per_user_and_pinned_to_selected_session() {
 #[test]
 fn permission_report_binds_package_user_session_and_keeps_special_access_sources_separate() {
     use sairtrace_core::permission::{
-        AppOpsMode, PermissionEvidenceScope, PermissionGrantState, PermissionReportCompleteness,
-        PermissionRequestState, SpecialAccessKind, SpecialAccessState,
+        AppOpsMode, PermissionEvidenceScope, PermissionGrantState, PermissionProbeOperation,
+        PermissionProbeOutcome, PermissionReportCompleteness, PermissionRequestState,
+        SpecialAccessKind, SpecialAccessState,
     };
 
     let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
     let mut replies = metadata_inventory_replies(&present);
+    let sanitized_duplicate_appops = format!(
+        "Uid mode: SYSTEM_ALERT_WINDOW: allow\nGET_USAGE_STATS: ignore\nREQUEST_INSTALL_PACKAGES: default\nREAD_CONTACTS: allow\n{}",
+        include_str!("../tests/fixtures/oneui-android13-appops-duplicates.txt")
+            .lines()
+            .skip(3)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let sanitized_duplicate_appops = format!(
+        "{sanitized_duplicate_appops}\nsynthetic malformed row\nanother synthetic malformed row\n"
+    );
+    let mut oversized_package_dump = String::from(
+        "Package [com.example.tool] (abc):\n  requested permissions:\n    android.permission.INTERNET\n  User 0: installed=true\n    runtime permissions:\n",
+    );
+    let synthetic_tail_bytes =
+        (4usize * 1024 * 1024 + 1).saturating_sub(oversized_package_dump.len());
+    oversized_package_dump.push_str("  future package-manager field: ");
+    oversized_package_dump.push_str(
+        &"x".repeat(synthetic_tail_bytes.saturating_sub("  future package-manager field: ".len())),
+    );
+    assert!(oversized_package_dump.len() > 4 * 1024 * 1024);
     replies.extend([
         version_reply(),
         present.clone(),
@@ -928,6 +953,12 @@ fn permission_report_binds_package_user_session_and_keeps_special_access_sources
         reply(
             "Package [com.example.tool] (abc):\n  requested permissions:\n    android.permission.SYSTEM_ALERT_WINDOW\n    android.permission.PACKAGE_USAGE_STATS\n    android.permission.REQUEST_INSTALL_PACKAGES\n    android.permission.READ_CONTACTS\n  install permissions:\n    android.permission.SYSTEM_ALERT_WINDOW: granted=true\n    android.permission.PACKAGE_USAGE_STATS: granted=true\n    android.permission.REQUEST_INSTALL_PACKAGES: granted=true\n  User 0: installed=true\n    runtime permissions:\n      android.permission.READ_CONTACTS: granted=false, flags=[ USER_SET ]\n  Service Resolver Table:\n    Non-Data Actions:\n      android.accessibilityservice.AccessibilityService:\n        123 com.example.tool/.ReaderService filter 456 permission android.permission.BIND_ACCESSIBILITY_SERVICE\n      android.service.notification.NotificationListenerService:\n        123 com.example.tool/.ListenerService filter 456 permission android.permission.BIND_NOTIFICATION_LISTENER_SERVICE\n      android.net.VpnService:\n        123 com.example.tool/.VpnService filter 456 permission android.permission.BIND_VPN_SERVICE\n  Receiver Resolver Table:\n    Non-Data Actions:\n      android.app.action.DEVICE_ADMIN_ENABLED:\n        123 com.example.tool/.AdminReceiver filter 456\n",
         ),
+        reply(&sanitized_duplicate_appops),
+        present.clone(),
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply(&oversized_package_dump),
         reply("Uid mode: SYSTEM_ALERT_WINDOW: allow\nGET_USAGE_STATS: ignore\nREQUEST_INSTALL_PACKAGES: default\nREAD_CONTACTS: allow\n"),
         present.clone(),
     ]);
@@ -953,7 +984,7 @@ fn permission_report_binds_package_user_session_and_keeps_special_access_sources
             &CancellationToken::new(),
         )
         .expect("read-only package permission report");
-    fixture
+    let partial_report = fixture
         .service
         .read_application_permissions(
             AndroidUserId::from_raw(0),
@@ -961,11 +992,65 @@ fn permission_report_binds_package_user_session_and_keeps_special_access_sources
             &CancellationToken::new(),
         )
         .expect("second package read reuses fresh profile context");
+    let limited_report = fixture
+        .service
+        .read_application_permissions(
+            AndroidUserId::from_raw(0),
+            "com.example.tool",
+            &CancellationToken::new(),
+        )
+        .expect("one oversized section does not discard independent successful probes");
     assert_eq!(report.device_id, snapshot.devices[0].id);
     assert_eq!(report.session_revision, snapshot.revision);
     assert_eq!(report.user_id, AndroidUserId::from_raw(0));
     assert_eq!(report.package_id, "com.example.tool");
     assert_eq!(report.completeness, PermissionReportCompleteness::Complete);
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.operation == PermissionProbeOperation::PackagePermissionDump
+            && diagnostic.outcome == PermissionProbeOutcome::Available
+            && diagnostic.response_bytes.is_some()
+    }));
+    assert_eq!(
+        partial_report.completeness,
+        PermissionReportCompleteness::Partial
+    );
+    assert!(
+        partial_report
+            .issues
+            .contains(&sairtrace_core::permission::PermissionIssue::AppOpsAmbiguousRows)
+    );
+    assert!(
+        partial_report
+            .issues
+            .contains(&sairtrace_core::permission::PermissionIssue::AppOpsMalformed)
+    );
+    let Observation::Available(partial_app_ops) = &partial_report.app_ops else {
+        panic!("unambiguous AppOps rows remain available");
+    };
+    assert!(partial_app_ops.iter().any(|operation| {
+        operation.identifier.eq_ignore_ascii_case("CAMERA") && operation.mode == AppOpsMode::Unknown
+    }));
+    assert!(partial_app_ops.iter().any(|operation| {
+        operation.identifier.eq_ignore_ascii_case("READ_CONTACTS")
+            && operation.mode == AppOpsMode::Allowed
+    }));
+    assert!(partial_report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.operation == PermissionProbeOperation::AppOpsQuery
+            && diagnostic.outcome == PermissionProbeOutcome::PartiallyParsed
+            && diagnostic.ambiguous_rows == 1
+            && diagnostic.malformed_rows == 2
+    }));
+    assert_eq!(
+        limited_report.completeness,
+        PermissionReportCompleteness::Partial
+    );
+    assert_eq!(limited_report.permissions, Observation::Unavailable);
+    assert!(matches!(limited_report.app_ops, Observation::Available(_)));
+    assert!(limited_report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.operation == PermissionProbeOperation::PackagePermissionDump
+            && diagnostic.outcome == PermissionProbeOutcome::ResponseLimitExceeded
+            && diagnostic.response_bytes.is_none()
+    }));
     let Observation::Available(permissions) = &report.permissions else {
         panic!("package permission source should be available");
     };
