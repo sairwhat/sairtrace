@@ -1,6 +1,6 @@
 # ADR 0013: Phase 5 ADB output reliability
 
-- Status: Implemented on `feature/phase-5-permission-analysis`; Phase 5 owner acceptance pending (2026-12-05).
+- Status: Implemented in `25ae0a8` on `feature/phase-5-permission-analysis`; Phase 5 owner acceptance pending (2026-12-05).
 - Context: During manual Phase 5 acceptance, Chrome displayed an ADB response-limit error and a system application displayed an unexpected-response-format error. Permission inspection combines separate Android/OEM text probes, and losing one response must not discard successful independent evidence or turn missing data into a denial.
 - Scope: Stabilize existing read-only Phase 5 permission/AppOps probes; audit shared inventory and APK metadata bounds; preserve device/profile/session binding, cancellation, bounded child processes, and untrusted-output validation. No device mutation or threat classification.
 
