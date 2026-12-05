@@ -25,11 +25,14 @@ Apply these rules to all work in this repository. Read README.md, docs/PRODUCT.m
 
 - Operate only on devices explicitly authorized by their owner/operator. No root, bootloader unlocking, device-policy bypass or privilege escalation.
 - Never provide arbitrary shell, ADB arguments, executable paths or filesystem access through frontend IPC. Use typed commands and backend validation. Host argument arrays alone do not eliminate remote-shell injection; validate every device-side argument against a narrow grammar.
+- Keep Tauri command permissions explicit and command-scoped. Add commands to the generated manifest and an allow-only permission before invoking them from the frontend; avoid broad global event-listening grants when a typed command-scoped channel is available.
+- Surface device failures through structured, bounded diagnostics (error code, operation, stage, safe byte/limit data, retry guidance and partial-result state). Do not return raw device output, serials, or private package data in diagnostics, and do not recommend reconnection for unrelated failures.
 - All device operations explicitly target a selected serial and, when relevant, a supported Android user. Never default to another device after disconnect. Device selection and confirmation expire on connection/session change.
 - Treat APKs, app labels/icons, device output, logs, reputation responses and local persisted data as untrusted. Bound bytes, time, memory and concurrency. No APK code execution.
 - Read-only discovery is separate from mutation. No automatic removal, blanket debloating or risk-based action without explicit consent. Protect system and policy-critical packages; unknown protection state blocks mutations. No bypass or raw-command escape hatch in Advanced Mode.
 - Fail closed for unsafe operations; distinguish unavailable, partial, stale and confirmed findings. Verify actual device state after changes, including uncertain outcomes. Never automatically retry a destructive command.
 - No network uploads, telemetry, accounts or cloud dependency for core functionality. No secret or raw log collection by default. Never commit SDK binaries, APKs from user devices, device identifiers, signing keys or private diagnostic data.
+- Keep presentation preferences allowlisted and local. Scan and device results remain in memory unless a separately authorized persistence phase changes this policy.
 - Use only authorized test devices or emulators with disposable fixtures for mutations. Never run destructive tests on a personal phone by default.
 
 ## Completion report

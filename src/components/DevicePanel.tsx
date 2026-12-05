@@ -14,6 +14,7 @@ import {
   type MetadataField,
 } from "../deviceApi";
 import { StatePanel } from "./StatePanel";
+import { OperationErrorPanel } from "./OperationErrorPanel";
 
 const CONNECTION_POLL_MS = 5_000;
 
@@ -22,9 +23,13 @@ export type DeviceSessionView = { revision: number | null; selectedDeviceId: num
 export function DevicePanel({
   monitoring = true,
   onSessionChange,
+  onSnapshotChange,
+  mode = "simple",
 }: {
   monitoring?: boolean;
   onSessionChange?: (session: DeviceSessionView) => void;
+  onSnapshotChange?: (snapshot: DeviceSnapshot | null) => void;
+  mode?: "simple" | "advanced";
 }) {
   const desktopShell = isDesktopShell();
   const [snapshot, setSnapshot] = useState<DeviceSnapshot | null>(null);
@@ -64,7 +69,7 @@ export function DevicePanel({
         setSnapshot(nextSnapshot);
         setError(null);
       } catch (cause) {
-        const nextError = toDeviceApiError(cause);
+        const nextError = toDeviceApiError(cause, { operation: "deviceDiscovery", stage: "deviceDiscovery" });
         if (!(background && (nextError.code === "cancelled" || nextError.code === "busy"))) {
           setError(nextError);
           setAuthorized(false);
@@ -101,6 +106,10 @@ export function DevicePanel({
     });
   }, [onSessionChange, snapshot?.revision, snapshot?.selected]);
 
+  useEffect(() => {
+    onSnapshotChange?.(snapshot);
+  }, [onSnapshotChange, snapshot]);
+
   useEffect(
     () => () => {
       const operationId = activeOperation.current;
@@ -128,7 +137,7 @@ export function DevicePanel({
       const selected = await selectDevice(device.id, snapshot.revision, true);
       setSnapshot({ ...snapshot, selected: selected.deviceId });
     } catch (cause) {
-      const nextError = toDeviceApiError(cause);
+      const nextError = toDeviceApiError(cause, { operation: "deviceDiscovery", stage: "deviceDiscovery" });
       setError(nextError);
       setAuthorized(false);
       if (nextError.code === "selectionExpired") void refresh(true);
@@ -147,7 +156,7 @@ export function DevicePanel({
       setSnapshot((current) => (current ? { ...current, selected: null } : current));
       setMetadata(null);
     } catch (cause) {
-      setError(toDeviceApiError(cause));
+      setError(toDeviceApiError(cause, { operation: "deviceDiscovery", stage: "deviceDiscovery" }));
     }
   };
 
@@ -162,7 +171,7 @@ export function DevicePanel({
       setMetadata(await readSelectedDeviceMetadata(operationId));
     } catch (cause) {
       setMetadata(null);
-      const nextError = toDeviceApiError(cause);
+      const nextError = toDeviceApiError(cause, { operation: "deviceMetadata", stage: "deviceMetadata" });
       setError(nextError);
       setAuthorized(false);
       if (nextError.code === "selectionExpired") void refresh(true);
@@ -213,10 +222,10 @@ export function DevicePanel({
       </header>
 
       {error ? (
-        <div className="device-error" role="alert">
-          <strong>{error.message}</strong>
+        <>
+          <OperationErrorPanel error={error} mode={mode} />
           {error.code === "adbNotFound" ? <AdbSetupInstructions /> : null}
-        </div>
+        </>
       ) : null}
 
       {snapshot ? (

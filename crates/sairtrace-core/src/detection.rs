@@ -10,7 +10,7 @@ use crate::{
         AndroidUserId, ApplicationApkMetadata, ApplicationIconState, ApplicationInventory,
         ApplicationKind, ApplicationLabelState, InstalledApplication, Observation,
     },
-    device::{CancellationToken, DeviceError, DeviceErrorCode, DeviceId},
+    device::{CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceOperationStage},
     permission::{
         AppOpsMode, ApplicationPermissionReport, PermissionGrantState,
         PermissionReportCompleteness, SpecialAccessKind, SpecialAccessState,
@@ -234,10 +234,12 @@ pub struct ApplicationScanEvidence {
     pub metadata_state: ScanSectionState,
     pub metadata_skip_reason: Option<ScanSkipReason>,
     pub metadata_error: Option<DeviceErrorCode>,
+    pub metadata_diagnostic: Option<DeviceError>,
     pub permissions: Option<ApplicationPermissionReport>,
     pub permission_state: ScanSectionState,
     pub permission_skip_reason: Option<ScanSkipReason>,
     pub permission_error: Option<DeviceErrorCode>,
+    pub permission_diagnostic: Option<DeviceError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,6 +253,8 @@ pub struct ApplicationScanResult {
     pub permission_skip_reason: Option<ScanSkipReason>,
     pub metadata_error: Option<DeviceErrorCode>,
     pub permission_error: Option<DeviceErrorCode>,
+    pub metadata_diagnostic: Option<DeviceError>,
+    pub permission_diagnostic: Option<DeviceError>,
     pub findings: Vec<DetectionFinding>,
     pub evidence: Vec<EvidenceFact>,
     pub limitations: Vec<&'static str>,
@@ -978,6 +982,8 @@ pub fn build_application_result(evidence: &ApplicationScanEvidence) -> Applicati
         permission_skip_reason: evidence.permission_skip_reason,
         metadata_error: evidence.metadata_error,
         permission_error: evidence.permission_error,
+        metadata_diagnostic: evidence.metadata_diagnostic,
+        permission_diagnostic: evidence.permission_diagnostic,
         findings,
         evidence: normalized.facts,
         limitations,
@@ -996,12 +1002,16 @@ pub fn run_scan(
     let started = Instant::now();
     let budget = strategy.budgets();
     let scan_cancellation = cancellation.with_timeout(budget.max_duration);
-    source.validate_selected_session(
-        expected_device_id,
-        expected_session_revision,
-        &scan_cancellation,
-    )?;
-    let inventory = source.read_inventory(user_id, &scan_cancellation)?;
+    source
+        .validate_selected_session(
+            expected_device_id,
+            expected_session_revision,
+            &scan_cancellation,
+        )
+        .map_err(|error| error.with_stage(DeviceOperationStage::ScanPreflight))?;
+    let inventory = source
+        .read_inventory(user_id, &scan_cancellation)
+        .map_err(|error| error.with_stage(DeviceOperationStage::ScanInventory))?;
     let device_id = inventory.device_id;
     let session_revision = inventory.session_revision;
     if device_id != expected_device_id || session_revision != expected_session_revision {
@@ -1039,10 +1049,12 @@ pub fn run_scan(
             metadata_state: ScanSectionState::Skipped,
             metadata_skip_reason: Some(ScanSkipReason::StrategyBudget),
             metadata_error: None,
+            metadata_diagnostic: None,
             permissions: None,
             permission_state: ScanSectionState::Skipped,
             permission_skip_reason: Some(ScanSkipReason::StrategyBudget),
             permission_error: None,
+            permission_diagnostic: None,
         })
         .collect();
     let permission_order = permission_candidates(&collected, strategy);
@@ -1111,13 +1123,10 @@ pub fn run_scan(
         permission_count += 1;
         match source.read_permissions(user_id, &package_id, &scan_cancellation) {
             Ok(report) => {
-                validate_report_binding(
-                    &report,
-                    device_id,
-                    session_revision,
-                    user_id,
-                    &package_id,
-                )?;
+                validate_report_binding(&report, device_id, session_revision, user_id, &package_id)
+                    .map_err(|error| {
+                        error.with_stage(DeviceOperationStage::ScanPermissionInspection)
+                    })?;
                 collected[index].permission_state =
                     if report.completeness == PermissionReportCompleteness::Complete {
                         ScanSectionState::Available
@@ -1126,10 +1135,14 @@ pub fn run_scan(
                     };
                 collected[index].permissions = Some(report);
             }
-            Err(error) if is_stale_error(error.code) => return Err(error),
+            Err(error) if is_stale_error(error.code) => {
+                return Err(error.with_stage(DeviceOperationStage::ScanPermissionInspection));
+            }
             Err(error) if error.code == DeviceErrorCode::Cancelled => {
                 collected[index].permission_state = ScanSectionState::Cancelled;
                 collected[index].permission_error = Some(error.code);
+                collected[index].permission_diagnostic =
+                    Some(error.with_stage(DeviceOperationStage::ScanPermissionInspection));
                 completion = if scan_cancellation.is_timed_out() {
                     ScanCompletion::Partial
                 } else {
@@ -1140,6 +1153,8 @@ pub fn run_scan(
             Err(error) => {
                 collected[index].permission_state = ScanSectionState::Failed;
                 collected[index].permission_error = Some(error.code);
+                collected[index].permission_diagnostic =
+                    Some(error.with_stage(DeviceOperationStage::ScanPermissionInspection));
                 completion = ScanCompletion::Partial;
             }
         }
@@ -1283,7 +1298,8 @@ pub fn run_scan(
                     session_revision,
                     user_id,
                     &package_id,
-                )?;
+                )
+                .map_err(|error| error.with_stage(DeviceOperationStage::ScanMetadataInspection))?;
                 transfer_bytes = transfer_bytes.saturating_add(metadata.transferred_bytes);
                 peak_staging_bytes = peak_staging_bytes.max(metadata.peak_staging_bytes);
                 collected[index].metadata_state = if metadata.warnings.is_empty() {
@@ -1293,10 +1309,14 @@ pub fn run_scan(
                 };
                 collected[index].metadata = Some(metadata);
             }
-            Err(error) if is_stale_error(error.code) => return Err(error),
+            Err(error) if is_stale_error(error.code) => {
+                return Err(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
+            }
             Err(error) if error.code == DeviceErrorCode::Cancelled => {
                 collected[index].metadata_state = ScanSectionState::Cancelled;
                 collected[index].metadata_error = Some(error.code);
+                collected[index].metadata_diagnostic =
+                    Some(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
                 completion = if scan_cancellation.is_timed_out() {
                     ScanCompletion::Partial
                 } else {
@@ -1307,6 +1327,8 @@ pub fn run_scan(
             Err(error) if error.code == DeviceErrorCode::TimedOut => {
                 collected[index].metadata_state = ScanSectionState::Failed;
                 collected[index].metadata_error = Some(error.code);
+                collected[index].metadata_diagnostic =
+                    Some(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
                 completion = ScanCompletion::Partial;
                 if scan_cancellation.is_timed_out() {
                     for pending in metadata_order
@@ -1323,6 +1345,8 @@ pub fn run_scan(
                 account_failed_transfer(error, &mut transfer_bytes, &mut peak_staging_bytes);
                 collected[index].metadata_state = ScanSectionState::Failed;
                 collected[index].metadata_error = Some(error.code);
+                collected[index].metadata_diagnostic =
+                    Some(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
                 completion = ScanCompletion::Partial;
                 if transfer_bytes >= budget.max_apk_transfer_bytes {
                     for pending in metadata_order
@@ -1340,6 +1364,8 @@ pub fn run_scan(
                 account_failed_transfer(error, &mut transfer_bytes, &mut peak_staging_bytes);
                 collected[index].metadata_state = ScanSectionState::Failed;
                 collected[index].metadata_error = Some(error.code);
+                collected[index].metadata_diagnostic =
+                    Some(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
                 completion = ScanCompletion::Partial;
             }
         }
@@ -1365,12 +1391,14 @@ pub fn run_scan(
 
     if !cancellation.is_cancelled() {
         let validation_cancellation = cancellation.with_timeout(Duration::from_secs(15));
-        source.validate_session(
-            device_id,
-            session_revision,
-            user_id,
-            &validation_cancellation,
-        )?;
+        source
+            .validate_session(
+                device_id,
+                session_revision,
+                user_id,
+                &validation_cancellation,
+            )
+            .map_err(|error| error.with_stage(DeviceOperationStage::ScanSessionValidation))?;
     }
     let results: Vec<_> = collected.iter().map(build_application_result).collect();
     let mut findings: Vec<_> = results

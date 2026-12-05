@@ -2810,6 +2810,7 @@ dependencies = [
  "sairtrace-adb",
  "sairtrace-core",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
 ]

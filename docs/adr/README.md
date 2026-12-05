@@ -18,5 +18,6 @@ Status: Accepted direction = explicitly agreed high-level choice; Proposed = det
 | [0012](0012-phase-five-permission-analysis.md) | Typed, read-only, profile/session-bound permission and special-access analysis | Owner-approved and merged with Phase 5 to `main` (`f374861`, 2026-12-05) |
 | [0013](0013-phase-five-adb-output-reliability.md) | Bounded, section-isolated Android response parsing with safe diagnostics | Owner-approved and merged with Phase 5 to `main` (`f374861`, 2026-12-05) |
 | [0014](0014-phase-six-threat-detection.md) | Independent deterministic detection and bounded Quick/Smart/Deep scans | Authorized; implementation and local verification complete on feature branch; device/UI verification and owner acceptance pending (2026-12-05) |
+| [0015](0015-phase-six-a-scan-ipc-diagnostics-and-workstation-ux.md) | Command-scoped scan progress, structured diagnostics, and workstation UX redesign | Phase 6A authorized; implementation/local verification complete; owner visual/device acceptance pending (2026-12-06); no Phase 6 merge or Phase 7 authorization |
 
 New ADRs should record context, alternatives, decision, consequences, status and approval reference. Do not silently rewrite accepted decisions; supersede when needed.

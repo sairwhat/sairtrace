@@ -22,8 +22,8 @@ use sairtrace_core::detection::{
 };
 use sairtrace_core::device::{
     AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
-    DeviceOperationKind, DeviceOutputStream, DeviceService, DeviceSnapshot, DeviceState,
-    DeviceSummary, DeviceTransport, MetadataField, MetadataUnavailableReason,
+    DeviceOperationKind, DeviceOperationStage, DeviceOutputStream, DeviceService, DeviceSnapshot,
+    DeviceState, DeviceSummary, DeviceTransport, MetadataField, MetadataUnavailableReason,
 };
 use sairtrace_core::permission::{
     AppOpsMode, ApplicationAppOp, ApplicationPermission, ApplicationPermissionReport,
@@ -33,8 +33,8 @@ use sairtrace_core::permission::{
     PermissionReportLimitation, PermissionRequestState, SpecialAccessKind,
     SpecialAccessObservation, SpecialAccessState,
 };
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, State, async_runtime};
+use serde::{Deserialize, Serialize};
+use tauri::{State, async_runtime, ipc::Channel};
 
 pub fn run() {
     tauri::Builder::default()
@@ -68,18 +68,17 @@ impl AppState {
         }
     }
 
-    fn begin_operation(&self, operation_id: &str) -> Result<CancellationToken, UiError> {
+    fn begin_operation(&self, operation_id: &str) -> Result<CancellationToken, DeviceError> {
         self.operations
             .lock()
-            .map_err(|_| UiError::internal())?
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
             .begin(operation_id)
-            .map_err(UiError::from)
     }
 
-    fn finish_operation(&self, operation_id: &str) -> Result<(), UiError> {
+    fn finish_operation(&self, operation_id: &str) -> Result<(), DeviceError> {
         self.operations
             .lock()
-            .map_err(|_| UiError::internal())?
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
             .finish(operation_id);
         Ok(())
     }
@@ -131,20 +130,33 @@ fn valid_operation_id(value: &str) -> bool {
 async fn run_device_operation<T, F>(
     state: &AppState,
     operation_id: String,
+    operation: &'static str,
+    stage: DeviceOperationStage,
+    partial_results_available: bool,
     action: F,
 ) -> Result<T, UiError>
 where
     T: Send + 'static,
     F: FnOnce(Arc<AdbDeviceService>, CancellationToken) -> Result<T, DeviceError> + Send + 'static,
 {
-    let token = state.begin_operation(&operation_id)?;
+    let token = state.begin_operation(&operation_id).map_err(|error| {
+        UiError::from_device(error, operation, stage, partial_results_available)
+    })?;
     let devices = Arc::clone(&state.devices);
     let task = async_runtime::spawn_blocking(move || action(devices, token));
     let result = match task.await {
-        Ok(result) => result.map_err(UiError::from),
-        Err(_) => Err(UiError::internal()),
+        Ok(result) => result.map_err(|error| {
+            UiError::from_device(error, operation, stage, partial_results_available)
+        }),
+        Err(_) => Err(UiError::internal(
+            operation,
+            stage,
+            partial_results_available,
+        )),
     };
-    state.finish_operation(&operation_id)?;
+    state.finish_operation(&operation_id).map_err(|error| {
+        UiError::from_device(error, operation, stage, partial_results_available)
+    })?;
     result
 }
 
@@ -153,9 +165,14 @@ async fn refresh_devices(
     state: State<'_, AppState>,
     operation_id: String,
 ) -> Result<DeviceSnapshotDto, UiError> {
-    let snapshot = run_device_operation(&state, operation_id, |devices, cancellation| {
-        devices.refresh(&cancellation)
-    })
+    let snapshot = run_device_operation(
+        &state,
+        operation_id,
+        "deviceDiscovery",
+        DeviceOperationStage::DeviceDiscovery,
+        false,
+        |devices, cancellation| devices.refresh(&cancellation),
+    )
     .await?;
     Ok(snapshot.into())
 }
@@ -168,9 +185,22 @@ fn cancel_device_operation(
     state
         .operations
         .lock()
-        .map_err(|_| UiError::internal())?
+        .map_err(|_| {
+            UiError::internal(
+                "deviceOperationCancellation",
+                DeviceOperationStage::DeviceDiscovery,
+                false,
+            )
+        })?
         .cancel(&operation_id)
-        .map_err(UiError::from)
+        .map_err(|error| {
+            UiError::from_device(
+                error,
+                "deviceOperationCancellation",
+                DeviceOperationStage::DeviceDiscovery,
+                false,
+            )
+        })
 }
 
 #[tauri::command]
@@ -183,7 +213,14 @@ fn select_device(
     let selected = state
         .devices
         .select(DeviceId::from_raw(device_id), revision, operator_authorized)
-        .map_err(UiError::from)?;
+        .map_err(|error| {
+            UiError::from_device(
+                error,
+                "deviceSelection",
+                DeviceOperationStage::DeviceDiscovery,
+                false,
+            )
+        })?;
     Ok(SelectedDeviceDto {
         device_id: selected.device_id.raw(),
         revision: selected.revision,
@@ -192,7 +229,14 @@ fn select_device(
 
 #[tauri::command]
 fn clear_device_selection(state: State<'_, AppState>) -> Result<(), UiError> {
-    state.devices.clear_selection().map_err(UiError::from)
+    state.devices.clear_selection().map_err(|error| {
+        UiError::from_device(
+            error,
+            "deviceSelection",
+            DeviceOperationStage::DeviceDiscovery,
+            false,
+        )
+    })
 }
 
 #[tauri::command]
@@ -200,9 +244,14 @@ async fn read_selected_device_metadata(
     state: State<'_, AppState>,
     operation_id: String,
 ) -> Result<DeviceMetadataDto, UiError> {
-    let metadata = run_device_operation(&state, operation_id, |devices, cancellation| {
-        devices.read_selected_metadata(&cancellation)
-    })
+    let metadata = run_device_operation(
+        &state,
+        operation_id,
+        "deviceMetadata",
+        DeviceOperationStage::DeviceMetadata,
+        false,
+        |devices, cancellation| devices.read_selected_metadata(&cancellation),
+    )
     .await?;
     Ok(metadata.into())
 }
@@ -212,9 +261,14 @@ async fn list_application_users(
     state: State<'_, AppState>,
     operation_id: String,
 ) -> Result<ApplicationUsersSnapshotDto, UiError> {
-    let users = run_device_operation(&state, operation_id, |devices, cancellation| {
-        devices.list_application_users(&cancellation)
-    })
+    let users = run_device_operation(
+        &state,
+        operation_id,
+        "profileListing",
+        DeviceOperationStage::ProfileListing,
+        false,
+        |devices, cancellation| devices.list_application_users(&cancellation),
+    )
     .await?;
     Ok(users.into())
 }
@@ -225,9 +279,16 @@ async fn read_application_inventory(
     operation_id: String,
     user_id: u32,
 ) -> Result<ApplicationInventoryDto, UiError> {
-    let inventory = run_device_operation(&state, operation_id, move |devices, cancellation| {
-        devices.read_application_inventory(AndroidUserId::from_raw(user_id), &cancellation)
-    })
+    let inventory = run_device_operation(
+        &state,
+        operation_id,
+        "inventoryRead",
+        DeviceOperationStage::InventoryRead,
+        false,
+        move |devices, cancellation| {
+            devices.read_application_inventory(AndroidUserId::from_raw(user_id), &cancellation)
+        },
+    )
     .await?;
     Ok(inventory.into())
 }
@@ -240,14 +301,21 @@ async fn read_application_metadata(
     package_id: String,
     locale: String,
 ) -> Result<ApplicationApkMetadataDto, UiError> {
-    let metadata = run_device_operation(&state, operation_id, move |devices, cancellation| {
-        devices.read_application_metadata(
-            AndroidUserId::from_raw(user_id),
-            &package_id,
-            &locale,
-            &cancellation,
-        )
-    })
+    let metadata = run_device_operation(
+        &state,
+        operation_id,
+        "apkMetadataExtraction",
+        DeviceOperationStage::ApkMetadataExtraction,
+        false,
+        move |devices, cancellation| {
+            devices.read_application_metadata(
+                AndroidUserId::from_raw(user_id),
+                &package_id,
+                &locale,
+                &cancellation,
+            )
+        },
+    )
     .await?;
     Ok(metadata.into())
 }
@@ -259,13 +327,20 @@ async fn read_application_permissions(
     user_id: u32,
     package_id: String,
 ) -> Result<ApplicationPermissionReportDto, UiError> {
-    let report = run_device_operation(&state, operation_id, move |devices, cancellation| {
-        devices.read_application_permissions(
-            AndroidUserId::from_raw(user_id),
-            &package_id,
-            &cancellation,
-        )
-    })
+    let report = run_device_operation(
+        &state,
+        operation_id,
+        "permissionInspection",
+        DeviceOperationStage::PermissionInspection,
+        false,
+        move |devices, cancellation| {
+            devices.read_application_permissions(
+                AndroidUserId::from_raw(user_id),
+                &package_id,
+                &cancellation,
+            )
+        },
+    )
     .await?;
     Ok(report.into())
 }
@@ -273,34 +348,48 @@ async fn read_application_permissions(
 #[tauri::command]
 async fn run_threat_scan(
     state: State<'_, AppState>,
-    app: AppHandle,
+    on_progress: Channel<ThreatScanProgressDto>,
+    request: ThreatScanRequest,
+) -> Result<ThreatScanReportDto, UiError> {
+    let strategy =
+        parse_scan_strategy(&request.strategy).ok_or_else(UiError::invalid_scan_strategy)?;
+    let operation_id = request.operation_id.clone();
+    let report = run_device_operation(
+        &state,
+        operation_id,
+        "threatScan",
+        DeviceOperationStage::ScanPreflight,
+        false,
+        move |devices, cancellation| {
+            let _selection_lease = devices.lock_scan_selection()?;
+            let mut progress = move |progress: ScanProgress| {
+                let payload =
+                    ThreatScanProgressDto::from_progress(request.operation_id.clone(), progress);
+                let _ = on_progress.send(payload);
+            };
+            run_scan(
+                devices.as_ref(),
+                DeviceId::from_raw(request.device_id),
+                request.session_revision,
+                AndroidUserId::from_raw(request.user_id),
+                strategy,
+                &cancellation,
+                &mut progress,
+            )
+        },
+    )
+    .await?;
+    Ok(report.into())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThreatScanRequest {
     operation_id: String,
     device_id: u64,
     session_revision: u64,
     user_id: u32,
     strategy: String,
-) -> Result<ThreatScanReportDto, UiError> {
-    let strategy = parse_scan_strategy(&strategy).ok_or_else(UiError::invalid_scan_strategy)?;
-    let event_operation_id = operation_id.clone();
-    let report = run_device_operation(&state, operation_id, move |devices, cancellation| {
-        let _selection_lease = devices.lock_scan_selection()?;
-        let mut progress = move |progress: ScanProgress| {
-            let payload =
-                ThreatScanProgressDto::from_progress(event_operation_id.clone(), progress);
-            let _ = app.emit("threat-scan-progress", payload);
-        };
-        run_scan(
-            devices.as_ref(),
-            DeviceId::from_raw(device_id),
-            session_revision,
-            AndroidUserId::from_raw(user_id),
-            strategy,
-            &cancellation,
-            &mut progress,
-        )
-    })
-    .await?;
-    Ok(report.into())
 }
 
 fn parse_scan_strategy(value: &str) -> Option<ScanStrategy> {
@@ -408,6 +497,8 @@ struct ApplicationScanResultDto {
     permission_skip_reason: Option<&'static str>,
     metadata_error: Option<&'static str>,
     permission_error: Option<&'static str>,
+    metadata_diagnostic: Option<DeviceDiagnosticDto>,
+    permission_diagnostic: Option<DeviceDiagnosticDto>,
     findings: Vec<DetectionFindingDto>,
     evidence: Vec<EvidenceFactDto>,
     limitations: Vec<&'static str>,
@@ -520,6 +611,22 @@ impl From<ApplicationScanResult> for ApplicationScanResultDto {
             permission_skip_reason: result.permission_skip_reason.map(scan_skip_reason_name),
             metadata_error: result.metadata_error.map(device_error_code_name),
             permission_error: result.permission_error.map(device_error_code_name),
+            metadata_diagnostic: result.metadata_diagnostic.map(|error| {
+                DeviceDiagnosticDto::from_device_error(
+                    error,
+                    "apkMetadataExtraction",
+                    DeviceOperationStage::ScanMetadataInspection,
+                    true,
+                )
+            }),
+            permission_diagnostic: result.permission_diagnostic.map(|error| {
+                DeviceDiagnosticDto::from_device_error(
+                    error,
+                    "permissionInspection",
+                    DeviceOperationStage::ScanPermissionInspection,
+                    true,
+                )
+            }),
             findings: result.findings.into_iter().map(Into::into).collect(),
             evidence: result.evidence.into_iter().map(Into::into).collect(),
             limitations: result.limitations,
@@ -731,93 +838,160 @@ fn device_error_code_name(code: DeviceErrorCode) -> &'static str {
 struct UiError {
     code: &'static str,
     message: &'static str,
-    diagnostic: Option<DeviceDiagnosticDto>,
+    diagnostic: Option<Box<DeviceDiagnosticDto>>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceDiagnosticDto {
+    code: &'static str,
     operation: &'static str,
-    output_stream: &'static str,
-    observed_bytes: usize,
-    limit_bytes: usize,
+    stage: &'static str,
+    retry_advice: &'static str,
+    partial_results_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_stream: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_bytes: Option<usize>,
+}
+
+impl DeviceDiagnosticDto {
+    fn from_device_error(
+        error: DeviceError,
+        fallback_operation: &'static str,
+        fallback_stage: DeviceOperationStage,
+        partial_results_available: bool,
+    ) -> Self {
+        Self {
+            code: device_error_code_name(error.code),
+            operation: error
+                .operation
+                .map(operation_label)
+                .unwrap_or(fallback_operation),
+            stage: operation_stage_label(error.stage.unwrap_or(fallback_stage)),
+            retry_advice: retry_advice(error.code),
+            partial_results_available,
+            output_stream: error.output_stream.map(|stream| match stream {
+                DeviceOutputStream::Stdout => "stdout",
+                DeviceOutputStream::Stderr => "stderr",
+            }),
+            observed_bytes: error.observed_bytes,
+            limit_bytes: error.limit_bytes,
+        }
+    }
 }
 
 impl UiError {
-    const fn internal() -> Self {
+    fn internal(
+        operation: &'static str,
+        stage: DeviceOperationStage,
+        partial_results_available: bool,
+    ) -> Self {
         Self {
             code: "internal",
-            message: "The device request could not be completed due to an internal error.",
-            diagnostic: None,
+            message: "SairTrace could not complete this operation. Review sanitized diagnostic details.",
+            diagnostic: Some(Box::new(DeviceDiagnosticDto {
+                code: "internal",
+                operation,
+                stage: operation_stage_label(stage),
+                retry_advice: "unknown",
+                partial_results_available,
+                output_stream: None,
+                observed_bytes: None,
+                limit_bytes: None,
+            })),
         }
     }
 
-    const fn invalid_scan_strategy() -> Self {
+    fn invalid_scan_strategy() -> Self {
         Self {
             code: "invalidScanStrategy",
             message: "Choose a supported scan strategy.",
-            diagnostic: None,
+            diagnostic: Some(Box::new(DeviceDiagnosticDto {
+                code: "invalidScanStrategy",
+                operation: "threatScan",
+                stage: "scanPreflight",
+                retry_advice: "notRecommended",
+                partial_results_available: false,
+                output_stream: None,
+                observed_bytes: None,
+                limit_bytes: None,
+            })),
         }
     }
 }
 
 impl From<DeviceError> for UiError {
     fn from(error: DeviceError) -> Self {
-        let code = match error.code {
-            DeviceErrorCode::AdbNotFound => "adbNotFound",
-            DeviceErrorCode::InvalidAdbExecutable => "invalidAdbExecutable",
-            DeviceErrorCode::AdbCommandFailed => "adbCommandFailed",
-            DeviceErrorCode::TimedOut => "timedOut",
-            DeviceErrorCode::Cancelled => "cancelled",
-            DeviceErrorCode::OutputLimitExceeded => "outputLimitExceeded",
-            DeviceErrorCode::MalformedResponse => "malformedResponse",
-            DeviceErrorCode::UnsupportedResponseFormat => "unsupportedResponseFormat",
-            DeviceErrorCode::TooManyDevices => "tooManyDevices",
-            DeviceErrorCode::TooManyUsers => "tooManyUsers",
-            DeviceErrorCode::NoSuchDevice => "noSuchDevice",
-            DeviceErrorCode::DeviceNotReady => "deviceNotReady",
-            DeviceErrorCode::UnsupportedTransport => "unsupportedTransport",
-            DeviceErrorCode::SessionIdentityUnavailable => "sessionIdentityUnavailable",
-            DeviceErrorCode::SelectionRequired => "selectionRequired",
-            DeviceErrorCode::SelectionExpired => "selectionExpired",
-            DeviceErrorCode::AuthorizationRequired => "authorizationRequired",
-            DeviceErrorCode::UserNotAvailable => "userNotAvailable",
-            DeviceErrorCode::InventoryLimitExceeded => "inventoryLimitExceeded",
-            DeviceErrorCode::ApkToolsNotFound => "apkToolsNotFound",
-            DeviceErrorCode::InvalidPackageId => "invalidPackageId",
-            DeviceErrorCode::ApplicationNotInInventory => "applicationNotInInventory",
-            DeviceErrorCode::ApplicationInventoryStale => "applicationInventoryStale",
-            DeviceErrorCode::ApkNotAccessible => "apkNotAccessible",
-            DeviceErrorCode::ApkMalformed => "apkMalformed",
-            DeviceErrorCode::ApkLimitExceeded => "apkLimitExceeded",
-            DeviceErrorCode::BuildToolFailed => "buildToolFailed",
-            DeviceErrorCode::Busy => "busy",
-            DeviceErrorCode::InvalidOperationId => "invalidOperationId",
-            DeviceErrorCode::Internal => "internal",
-        };
+        Self::from_device(
+            error,
+            "deviceRequest",
+            DeviceOperationStage::DeviceDiscovery,
+            false,
+        )
+    }
+}
+
+impl UiError {
+    fn from_device(
+        error: DeviceError,
+        operation: &'static str,
+        stage: DeviceOperationStage,
+        partial_results_available: bool,
+    ) -> Self {
         Self {
-            code,
+            code: device_error_code_name(error.code),
             message: error.safe_message(),
-            diagnostic: match (
-                error.operation,
-                error.output_stream,
-                error.observed_bytes,
-                error.limit_bytes,
-            ) {
-                (Some(operation), Some(output_stream), Some(observed_bytes), Some(limit_bytes)) => {
-                    Some(DeviceDiagnosticDto {
-                        operation: operation_label(operation),
-                        output_stream: match output_stream {
-                            DeviceOutputStream::Stdout => "stdout",
-                            DeviceOutputStream::Stderr => "stderr",
-                        },
-                        observed_bytes,
-                        limit_bytes,
-                    })
-                }
-                _ => None,
-            },
+            diagnostic: Some(Box::new(DeviceDiagnosticDto::from_device_error(
+                error,
+                operation,
+                stage,
+                partial_results_available,
+            ))),
         }
+    }
+}
+
+fn operation_stage_label(stage: DeviceOperationStage) -> &'static str {
+    match stage {
+        DeviceOperationStage::DeviceDiscovery => "deviceDiscovery",
+        DeviceOperationStage::DeviceMetadata => "deviceMetadata",
+        DeviceOperationStage::ProfileListing => "profileListing",
+        DeviceOperationStage::InventoryRead => "inventoryRead",
+        DeviceOperationStage::PermissionInspection => "permissionInspection",
+        DeviceOperationStage::ApkMetadataExtraction => "apkMetadataExtraction",
+        DeviceOperationStage::ScanPreflight => "scanPreflight",
+        DeviceOperationStage::ScanInventory => "scanInventory",
+        DeviceOperationStage::ScanPermissionInspection => "scanPermissionInspection",
+        DeviceOperationStage::ScanMetadataInspection => "scanMetadataInspection",
+        DeviceOperationStage::ScanSessionValidation => "scanSessionValidation",
+    }
+}
+
+fn retry_advice(code: DeviceErrorCode) -> &'static str {
+    match code {
+        DeviceErrorCode::AdbNotFound
+        | DeviceErrorCode::InvalidAdbExecutable
+        | DeviceErrorCode::ApkToolsNotFound => "afterSetup",
+        DeviceErrorCode::DeviceNotReady | DeviceErrorCode::AuthorizationRequired => {
+            "afterDeviceReady"
+        }
+        DeviceErrorCode::NoSuchDevice | DeviceErrorCode::SelectionExpired => "afterSelection",
+        DeviceErrorCode::UserNotAvailable | DeviceErrorCode::ApplicationInventoryStale => {
+            "afterRefresh"
+        }
+        DeviceErrorCode::Busy => "whenIdle",
+        DeviceErrorCode::AdbCommandFailed => "afterReconnect",
+        DeviceErrorCode::TimedOut
+        | DeviceErrorCode::OutputLimitExceeded
+        | DeviceErrorCode::MalformedResponse
+        | DeviceErrorCode::UnsupportedResponseFormat
+        | DeviceErrorCode::ApkMalformed
+        | DeviceErrorCode::ApkLimitExceeded
+        | DeviceErrorCode::BuildToolFailed => "notRecommended",
+        _ => "unknown",
     }
 }
 
@@ -1583,15 +1757,18 @@ fn permission_limitation_name(limitation: PermissionReportLimitation) -> &'stati
 
 #[cfg(test)]
 mod tests {
-    use super::OperationRegistry;
-    use sairtrace_core::device::DeviceErrorCode;
+    use super::{
+        DeviceError, DeviceErrorCode, DeviceOperationKind, DeviceOperationStage,
+        DeviceOutputStream, OperationRegistry, ThreatScanRequest, UiError,
+    };
+    use sairtrace_core::device::DeviceErrorCode as CoreDeviceErrorCode;
 
     #[test]
     fn operation_registry_only_accepts_bounded_identifiers_and_cancels_matching_work() {
         let mut registry = OperationRegistry::default();
         assert_eq!(
             registry.begin("../adb shell").expect_err("unsafe id").code,
-            DeviceErrorCode::InvalidOperationId
+            CoreDeviceErrorCode::InvalidOperationId
         );
         let token = registry.begin("ui-refresh-1").expect("safe id");
         assert!(registry.cancel("ui-refresh-1").expect("cancel"));
@@ -1601,9 +1778,67 @@ mod tests {
                 .begin("ui-refresh-1")
                 .expect_err("duplicate id")
                 .code,
-            DeviceErrorCode::InvalidOperationId
+            CoreDeviceErrorCode::InvalidOperationId
         );
         registry.finish("ui-refresh-1");
         assert!(!registry.cancel("ui-refresh-1").expect("finished operation"));
+    }
+
+    #[test]
+    fn scan_command_uses_a_scoped_channel_and_explicit_tauri_capability() {
+        let capability = include_str!("../capabilities/default.json");
+        let generated_permission =
+            include_str!("../permissions/autogenerated/run_threat_scan.toml");
+        let build_registration = include_str!("../build.rs");
+
+        assert!(capability.contains("allow-run-threat-scan"));
+        assert!(generated_permission.contains("commands.allow = [\"run_threat_scan\"]"));
+        assert!(build_registration.contains("\"run_threat_scan\""));
+        assert!(!capability.contains("core:event:allow-listen"));
+        assert!(!capability.contains("core:event:allow-unlisten"));
+        assert!(!build_registration.contains("threat-scan-progress"));
+    }
+
+    #[test]
+    fn scan_request_deserializes_camel_case_and_rejects_unrecognized_fields() {
+        let valid = r#"{"operationId":"scan-1","deviceId":7,"sessionRevision":3,"userId":0,"strategy":"smart"}"#;
+        let request: ThreatScanRequest = serde_json::from_str(valid).expect("valid request");
+        assert_eq!(request.operation_id, "scan-1");
+        assert_eq!(request.device_id, 7);
+        assert_eq!(request.session_revision, 3);
+        assert_eq!(request.user_id, 0);
+        assert_eq!(request.strategy, "smart");
+
+        let extra = r#"{"operationId":"scan-1","deviceId":7,"sessionRevision":3,"userId":0,"strategy":"smart","shell":"id"}"#;
+        assert!(serde_json::from_str::<ThreatScanRequest>(extra).is_err());
+        let snake_case = r#"{"operation_id":"scan-1","device_id":7,"session_revision":3,"user_id":0,"strategy":"smart"}"#;
+        assert!(serde_json::from_str::<ThreatScanRequest>(snake_case).is_err());
+    }
+
+    #[test]
+    fn structured_diagnostics_keep_exact_bounded_output_context_without_device_data() {
+        let error = DeviceError::new(DeviceErrorCode::OutputLimitExceeded).with_output_details(
+            DeviceOperationKind::ReadApk,
+            67_108_865,
+            67_108_864,
+            DeviceOutputStream::Stdout,
+        );
+        let ui_error = UiError::from_device(
+            error,
+            "apkMetadataExtraction",
+            DeviceOperationStage::ScanMetadataInspection,
+            true,
+        );
+        let value = serde_json::to_value(ui_error).expect("serialize safe diagnostic");
+        let diagnostic = &value["diagnostic"];
+        assert_eq!(diagnostic["code"], "outputLimitExceeded");
+        assert_eq!(diagnostic["operation"], "readApk");
+        assert_eq!(diagnostic["stage"], "scanMetadataInspection");
+        assert_eq!(diagnostic["outputStream"], "stdout");
+        assert_eq!(diagnostic["observedBytes"], 67_108_865);
+        assert_eq!(diagnostic["limitBytes"], 67_108_864);
+        assert_eq!(diagnostic["partialResultsAvailable"], true);
+        assert_eq!(diagnostic["retryAdvice"], "notRecommended");
+        assert!(value.to_string().find("serial").is_none());
     }
 }

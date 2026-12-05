@@ -233,10 +233,28 @@ pub enum DeviceOutputStream {
     Stderr,
 }
 
+/// The typed part of a request pipeline where a device error surfaced.
+/// These labels are safe to show in local diagnostics; they never contain device data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceOperationStage {
+    DeviceDiscovery,
+    DeviceMetadata,
+    ProfileListing,
+    InventoryRead,
+    PermissionInspection,
+    ApkMetadataExtraction,
+    ScanPreflight,
+    ScanInventory,
+    ScanPermissionInspection,
+    ScanMetadataInspection,
+    ScanSessionValidation,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceError {
     pub code: DeviceErrorCode,
     pub operation: Option<DeviceOperationKind>,
+    pub stage: Option<DeviceOperationStage>,
     /// Bytes actually read; for an output-limit error this is bounded to limit + 1.
     pub observed_bytes: Option<usize>,
     pub limit_bytes: Option<usize>,
@@ -252,6 +270,7 @@ impl DeviceError {
         Self {
             code,
             operation: None,
+            stage: None,
             observed_bytes: None,
             limit_bytes: None,
             output_stream: None,
@@ -262,6 +281,11 @@ impl DeviceError {
 
     pub const fn with_operation(mut self, operation: DeviceOperationKind) -> Self {
         self.operation = Some(operation);
+        self
+    }
+
+    pub const fn with_stage(mut self, stage: DeviceOperationStage) -> Self {
+        self.stage = Some(stage);
         self
     }
 
@@ -298,15 +322,15 @@ impl DeviceError {
                 "The discovered ADB executable did not pass validation. Check the SDK Platform-Tools installation."
             }
             DeviceErrorCode::AdbCommandFailed => {
-                "ADB could not complete this read-only request. Refresh the device connection and try again."
+                "Android did not complete this read-only request. Check the operation details before deciding whether to retry."
             }
             DeviceErrorCode::TimedOut => "ADB did not respond before the request timed out.",
             DeviceErrorCode::Cancelled => "The ADB request was cancelled.",
             DeviceErrorCode::OutputLimitExceeded => {
-                "ADB stopped reading because this response exceeded its safety limit. Affected details are unavailable; inspect other available sections or refresh."
+                "The response exceeded SairTrace's output limit. This section is unavailable or partial; independently successful details remain available."
             }
             DeviceErrorCode::MalformedResponse => {
-                "ADB returned data in an unexpected format. Affected details remain unknown, and no permission denial is inferred."
+                "Android returned data SairTrace could not parse. Affected details remain unknown; no permission denial or missing resource is inferred."
             }
             DeviceErrorCode::UnsupportedResponseFormat => {
                 "Android returned a response format this version cannot interpret. Affected details remain unsupported, not denied."
@@ -373,7 +397,7 @@ impl DeviceError {
                 "The ADB operation identifier is invalid or already active."
             }
             DeviceErrorCode::Internal => {
-                "The ADB request could not be completed due to an internal error."
+                "SairTrace could not complete this operation. Review the sanitized diagnostic details."
             }
         }
     }

@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { DeviceDiagnostic } from "./deviceApi";
 
 export type ScanStrategy = "quick" | "smart" | "deep";
 export type ScanSectionState =
@@ -55,6 +55,8 @@ export type ApplicationScanResult = {
   permissionSkipReason: string | null;
   metadataError: string | null;
   permissionError: string | null;
+  metadataDiagnostic: DeviceDiagnostic | null;
+  permissionDiagnostic: DeviceDiagnostic | null;
   findings: DetectionFinding[];
   evidence: EvidenceFact[];
   limitations: string[];
@@ -117,18 +119,12 @@ export async function runThreatScan(
   sessionRevision: number,
   userId: number,
   strategy: ScanStrategy,
+  onProgress: (progress: ThreatScanProgress) => void,
 ): Promise<ThreatScanReport> {
+  const progressChannel = new Channel<ThreatScanProgress>();
+  progressChannel.onmessage = onProgress;
   return invoke<ThreatScanReport>("run_threat_scan", {
-    operationId,
-    deviceId,
-    sessionRevision,
-    userId,
-    strategy,
+    onProgress: progressChannel,
+    request: { operationId, deviceId, sessionRevision, userId, strategy },
   });
-}
-
-export function listenForThreatScanProgress(
-  handler: (progress: ThreatScanProgress) => void,
-): Promise<UnlistenFn> {
-  return listen<ThreatScanProgress>("threat-scan-progress", (event) => handler(event.payload));
 }

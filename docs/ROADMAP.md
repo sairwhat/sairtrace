@@ -89,6 +89,15 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 - Limitations / unresolved decisions: The rule set has no validated detection-accuracy or false-positive-rate measurement; Android/OEM access and profile visibility limit evidence; scan coverage can be partial. Do not infer safety from incomplete coverage or classify system status, installer identity, missing launcher activity, sensitive permission requests, unavailable metadata or descriptive certificates as unconditional trust/threat evidence.
 - Owner acceptance (date and scope): Pending; Phase 6 approval and merge are not implied by authorization.
 
+## Phase 6A stabilization record
+
+- Phase / branch / commit: Phase 6A — Smart Scan failure stabilization, diagnostics and interface redesign / `feature/phase-6-threat-detection` / commit pending.
+- Authorization (date and scope): Owner authorized Phase 6A on 2026-12-06 for scan IPC/root-cause correction, structured safe diagnostics, meaningful Simple/Advanced experiences, settings and preference persistence, responsive workstation redesign, required local and read-only Galaxy A71 verification, docs, commits and push. The same message explicitly withheld Phase 6 approval, merge and Phase 7.
+- Implementation status: Implemented and locally verified; branch remains unmerged. The initial reported Smart Scan error was traced to Tauri authorization: the React flow awaited a global event listener that was not granted by the window capability, and the command-specific generated permission was absent for `run_threat_scan`. The command now uses a typed scoped progress channel, is in the generated command manifest, and has an explicit allow-only permission. Owner-operated scan verification and visual acceptance remain pending.
+- Checks and evidence: `pnpm.cmd check` passed (42 frontend tests, lint, TypeScript and Vite build); 119 Rust workspace tests, formatting and Clippy with warnings denied passed; incremental native Tauri debug build and responsive process startup passed. ADB reports one ready, authorized Galaxy A71 with its serial/transport ID masked. No UI-started scan is claimed. Details and exact executable hash are in [TESTING](TESTING.md).
+- Limitations / unresolved decisions: Repository dependencies include React, TypeScript, and Tailwind 4 but no shadcn/ui package/generated components, despite the request describing it as existing. The redesign uses the existing stack and accessible local primitives without adding dependencies. Host screenshot APIs could not capture WebView2 content; actual visual and manual scan acceptance remains owner-operated. Phase 6 is still unapproved and must remain unmerged; Phase 7 remains unauthorized.
+- Owner acceptance (date and scope): Pending. Phase 6A acceptance does not authorize merging Phase 6 or Phase 7.
+
 ## Phase record template
 
 - Phase / branch / commit:

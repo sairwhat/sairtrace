@@ -19,12 +19,9 @@ vi.mock("../applicationApi", () => ({
   readApplicationPermissions,
 }));
 
-vi.mock("../deviceApi", () => ({
-  DeviceApiError: class DeviceApiError extends Error {
-    constructor(readonly code: string, message: string) { super(message); }
-  },
+vi.mock("../deviceApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../deviceApi")>()),
   cancelDeviceOperation,
-  toDeviceApiError: (error: unknown) => error instanceof Error ? error : new Error("Request failed"),
 }));
 
 import { ApplicationInventoryPanel } from "./ApplicationInventoryPanel";
@@ -157,17 +154,19 @@ describe("application inventory", () => {
   it("shows bounded APK failure diagnostics in Advanced Mode only", async () => {
     const user = userEvent.setup();
     readApplicationInventory.mockResolvedValue(singleApplicationInventory());
-    readApplicationMetadata.mockRejectedValue(Object.assign(
-      new Error("ADB stopped at the output safety limit."),
-      {
-        diagnostic: {
-          operation: "readApk",
-          outputStream: "stdout",
-          observedBytes: 67_108_865,
-          limitBytes: 67_108_864,
-        },
+    readApplicationMetadata.mockRejectedValue({
+      code: "outputLimitExceeded",
+      diagnostic: {
+        code: "outputLimitExceeded",
+        operation: "readApk",
+        stage: "apkMetadataExtraction",
+        retryAdvice: "notRecommended",
+        partialResultsAvailable: false,
+        outputStream: "stdout",
+        observedBytes: 67_108_865,
+        limitBytes: 67_108_864,
       },
-    ));
+    });
     const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
 
     await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
@@ -176,12 +175,11 @@ describe("application inventory", () => {
     await user.click(screen.getByRole("button", { name: "Read APK metadata" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Read APK bytes (ADB exec-out cat)");
-    expect(alert.textContent).toContain("Bytes observed: 67,108,865");
-    expect(alert.textContent).toContain("Safety limit: 67,108,864 bytes");
+    expect(alert.textContent).toContain("readApk");
+    expect(alert.textContent).toContain("67,108,865 / 67,108,864 bytes");
 
     view.rerender(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="simple" />);
-    expect(screen.getByRole("alert").textContent).not.toContain("Read APK bytes (ADB exec-out cat)");
+    expect(screen.getByRole("alert").textContent).not.toContain("readApk");
   });
 
   it("keeps successful APK details when bounded icon extraction is unavailable", async () => {

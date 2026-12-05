@@ -5,6 +5,11 @@ fn main() {
         "select_device",
         "clear_device_selection",
         "read_selected_device_metadata",
+        "list_application_users",
+        "read_application_inventory",
+        "read_application_metadata",
+        "read_application_permissions",
+        "run_threat_scan",
     ];
 
     let attributes = tauri_build::Attributes::new()

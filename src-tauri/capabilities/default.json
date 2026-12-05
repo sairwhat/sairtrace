@@ -12,6 +12,7 @@
     "allow-list-application-users",
     "allow-read-application-inventory",
     "allow-read-application-metadata",
-    "allow-read-application-permissions"
+    "allow-read-application-permissions",
+    "allow-run-threat-scan"
   ]
 }

@@ -16,6 +16,7 @@ import {
   type LauncherVisibility,
 } from "../applicationApi";
 import { cancelDeviceOperation, DeviceApiError, toDeviceApiError } from "../deviceApi";
+import { OperationErrorPanel } from "./OperationErrorPanel";
 import { StatePanel } from "./StatePanel";
 
 const PAGE_SIZE = 100;
@@ -29,10 +30,12 @@ export function ApplicationInventoryPanel({
   deviceId,
   sessionRevision,
   mode = "simple",
+  onInventorySummary,
 }: {
   deviceId: number | null;
   sessionRevision: number | null;
   mode?: ViewingMode;
+  onInventorySummary?: (summary: { count: number; deviceId: number; sessionRevision: number; userId: number } | null) => void;
 }) {
   const hasSelectedSession = deviceId !== null && sessionRevision !== null;
   const sessionKey = hasSelectedSession ? `${deviceId}:${sessionRevision}` : "none";
@@ -70,6 +73,7 @@ export function ApplicationInventoryPanel({
     busyRef.current = true;
     setBusy("profiles");
     setError(null);
+    onInventorySummary?.(null);
     const requestSession = sessionKey;
     const operationId = makeOperationId();
     activeOperation.current = operationId;
@@ -77,7 +81,7 @@ export function ApplicationInventoryPanel({
       const snapshot = await listApplicationUsers(operationId);
       if (sessionKeyRef.current !== requestSession) return;
       if (snapshot.deviceId !== deviceId || snapshot.sessionRevision !== sessionRevision) {
-        setError(new DeviceApiError("selectionExpired", "The selected device connection changed. Select it again."));
+        setError(toDeviceApiError({ code: "selectionExpired" }, { operation: "profileListing", stage: "profileListing" }));
         setUsers([]);
         setInventory(null);
         setApkMetadata(null);
@@ -98,7 +102,7 @@ export function ApplicationInventoryPanel({
         setInventory(null);
         setApkMetadata(null);
         setPermissionReport(null);
-        setError(toDeviceApiError(cause));
+        setError(toDeviceApiError(cause, { operation: "profileListing", stage: "profileListing" }));
       }
     } finally {
       if (activeOperation.current === operationId) {
@@ -107,7 +111,7 @@ export function ApplicationInventoryPanel({
         setBusy(null);
       }
     }
-  }, [deviceId, hasSelectedSession, makeOperationId, sessionKey, sessionRevision]);
+  }, [deviceId, hasSelectedSession, makeOperationId, onInventorySummary, sessionKey, sessionRevision]);
 
   useEffect(() => {
     busyRef.current = false;
@@ -121,6 +125,7 @@ export function ApplicationInventoryPanel({
     setSelectedPackageId(null);
     setError(null);
     setPage(0);
+    onInventorySummary?.(null);
     if (hasSelectedSession) void loadProfiles();
     return () => {
       const operationId = activeOperation.current;
@@ -130,7 +135,7 @@ export function ApplicationInventoryPanel({
         void cancelDeviceOperation(operationId).catch(() => undefined);
       }
     };
-  }, [hasSelectedSession, loadProfiles, sessionKey]);
+  }, [hasSelectedSession, loadProfiles, onInventorySummary, sessionKey]);
 
   const refreshInventory = async () => {
     if (!hasSelectedSession || userId === null || busyRef.current) return;
@@ -142,6 +147,7 @@ export function ApplicationInventoryPanel({
     setPermissionReport(null);
     setSelectedPackageId(null);
     setPage(0);
+    onInventorySummary?.(null);
     const requestSession = sessionKey;
     const requestUserId = userId;
     const operationId = makeOperationId();
@@ -154,12 +160,20 @@ export function ApplicationInventoryPanel({
         nextInventory.sessionRevision !== sessionRevision ||
         nextInventory.user.id !== requestUserId
       ) {
-        setError(new DeviceApiError("selectionExpired", "The selected device or profile changed. Refresh and try again."));
+        setError(toDeviceApiError({ code: "selectionExpired" }, { operation: "inventoryRead", stage: "inventoryRead" }));
         return;
       }
       setInventory(nextInventory);
+      onInventorySummary?.({
+        count: nextInventory.applications.length,
+        deviceId: nextInventory.deviceId,
+        sessionRevision: nextInventory.sessionRevision,
+        userId: nextInventory.user.id,
+      });
     } catch (cause) {
-      if (sessionKeyRef.current === requestSession) setError(toDeviceApiError(cause));
+      if (sessionKeyRef.current === requestSession) {
+        setError(toDeviceApiError(cause, { operation: "inventoryRead", stage: "inventoryRead" }));
+      }
     } finally {
       if (activeOperation.current === operationId) {
         activeOperation.current = null;
@@ -175,7 +189,7 @@ export function ApplicationInventoryPanel({
     try {
       await cancelDeviceOperation(operationId);
     } catch {
-      setError(new DeviceApiError("internal", "The inventory request could not be cancelled."));
+      setError(toDeviceApiError({ code: "internal" }, { operation: "inventoryRead", stage: "inventoryRead" }));
     }
   };
 
@@ -205,13 +219,13 @@ export function ApplicationInventoryPanel({
         metadata.userId !== requestUserId ||
         metadata.packageId !== requestPackageId
       ) {
-        setError(new DeviceApiError("selectionExpired", "The selected device, profile, or package changed. Select it again."));
+        setError(toDeviceApiError({ code: "selectionExpired" }, { operation: "apkMetadataExtraction", stage: "apkMetadataExtraction" }));
         return;
       }
       setApkMetadata(metadata);
     } catch (cause) {
       if (sessionKeyRef.current === requestSession && metadataTargetRef.current === requestTarget) {
-        setError(toDeviceApiError(cause));
+        setError(toDeviceApiError(cause, { operation: "apkMetadataExtraction", stage: "apkMetadataExtraction" }));
       }
     } finally {
       if (activeOperation.current === operationId) {
@@ -247,13 +261,13 @@ export function ApplicationInventoryPanel({
         report.userId !== requestUserId ||
         report.packageId !== requestPackageId
       ) {
-        setError(new DeviceApiError("selectionExpired", "The selected device, profile, or package changed. Select it again."));
+        setError(toDeviceApiError({ code: "selectionExpired" }, { operation: "permissionInspection", stage: "permissionInspection" }));
         return;
       }
       setPermissionReport(report);
     } catch (cause) {
       if (sessionKeyRef.current === requestSession && metadataTargetRef.current === requestTarget) {
-        setError(toDeviceApiError(cause));
+        setError(toDeviceApiError(cause, { operation: "permissionInspection", stage: "permissionInspection" }));
       }
     } finally {
       if (activeOperation.current === operationId) {
@@ -340,19 +354,7 @@ export function ApplicationInventoryPanel({
         </div>
       </header>
 
-      {error ? (
-        <div className="device-error" role="alert">
-          {error.message}
-          {mode === "advanced" && error.diagnostic ? (
-            <div className="permission-advanced-detail" aria-label="Technical diagnostic">
-              <span>Operation: {deviceOperationLabel(error.diagnostic.operation)}</span>
-              <span>Output stream: {error.diagnostic.outputStream}</span>
-              <span>Bytes observed: {error.diagnostic.observedBytes.toLocaleString()}</span>
-              <span>Safety limit: {error.diagnostic.limitBytes.toLocaleString()} bytes</span>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      {error ? <OperationErrorPanel error={error} mode={mode} /> : null}
 
       <div className="inventory-profile-row">
         <label htmlFor="inventory-user">Android profile</label>
@@ -362,6 +364,7 @@ export function ApplicationInventoryPanel({
           onChange={(event) => {
             const nextUserId = event.currentTarget.value === "" ? null : Number(event.currentTarget.value);
             setUserId(Number.isInteger(nextUserId) && nextUserId !== null ? nextUserId : null);
+            onInventorySummary?.(null);
             setInventory(null);
             setSelectedPackageId(null);
             setApkMetadata(null);
@@ -1035,23 +1038,6 @@ function observationLabel<T>(observation: { state: string; value?: T }): ReactNo
   if (observation.state === "unavailable") return "Unavailable";
   if (observation.state === "unsupported") return "Unsupported";
   return "Unknown";
-}
-
-function deviceOperationLabel(operation: string): string {
-  switch (operation) {
-    case "listUsers": return "List Android profiles";
-    case "listPackages": return "List installed packages";
-    case "dumpPackages": return "Read package manager details";
-    case "queryLaunchers": return "Query launcher activities";
-    case "resolveApkPaths": return "Resolve APK paths (pm path)";
-    case "readApk": return "Read APK bytes (ADB exec-out cat)";
-    case "dumpApplicationPermissions": return "Read package permissions (dumpsys package)";
-    case "readApplicationAppOps": return "Read AppOps modes";
-    case "readSecureSetting": return "Read profile setting";
-    case "dumpDevicePolicy": return "Read device policy data";
-    case "dumpDeviceIdle": return "Read device idle exemptions";
-    default: return "ADB inspection operation";
-  }
 }
 
 function profileLabel(user: AndroidUser): string {

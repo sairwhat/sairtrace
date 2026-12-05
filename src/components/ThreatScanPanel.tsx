@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  listenForThreatScanProgress,
   runThreatScan,
   type ApplicationClassification,
   type ApplicationScanResult,
@@ -12,6 +11,7 @@ import {
 } from "../detectionApi";
 import { cancelDeviceOperation, DeviceApiError, isDesktopShell, toDeviceApiError } from "../deviceApi";
 import { listApplicationUsers, type AndroidUser, type ApplicationUsersSnapshot } from "../applicationApi";
+import { OperationErrorPanel } from "./OperationErrorPanel";
 import { StatePanel } from "./StatePanel";
 
 type ViewingMode = "simple" | "advanced";
@@ -22,10 +22,14 @@ export function ThreatScanPanel({
   deviceId,
   sessionRevision,
   mode,
+  defaultStrategy = "smart",
+  onReport,
 }: {
   deviceId: number | null;
   sessionRevision: number | null;
   mode: ViewingMode;
+  defaultStrategy?: ScanStrategy;
+  onReport?: (report: ThreatScanReport) => void;
 }) {
   const sessionKey = deviceId !== null && sessionRevision !== null
     ? `${deviceId}:${sessionRevision}`
@@ -35,7 +39,7 @@ export function ThreatScanPanel({
   const [users, setUsers] = useState<AndroidUser[]>([]);
   const [userId, setUserId] = useState<number | null>(null);
   const [loadingProfiles, setLoadingProfiles] = useState(false);
-  const [strategy, setStrategy] = useState<ScanStrategy>("smart");
+  const [strategy, setStrategy] = useState<ScanStrategy>(defaultStrategy);
   const [report, setReport] = useState<ThreatScanReport | null>(null);
   const [progress, setProgress] = useState<ThreatScanProgress | null>(null);
   const [liveFindings, setLiveFindings] = useState<PackageFinding[]>([]);
@@ -44,9 +48,10 @@ export function ThreatScanPanel({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ClassificationFilter>("all");
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [scanStartedAt, setScanStartedAt] = useState<number | null>(null);
+  const [clockNow, setClockNow] = useState(Date.now());
   const activeOperation = useRef<string | null>(null);
   const sequence = useRef(0);
-  const unlisten = useRef<(() => void) | null>(null);
   const makeOperationId = useCallback((prefix: string) => {
     sequence.current += 1;
     return `threat-${prefix}-${Date.now()}-${sequence.current}`;
@@ -61,8 +66,6 @@ export function ThreatScanPanel({
     const operationId = activeOperation.current;
     activeOperation.current = null;
     if (operationId) void cancelDeviceOperation(operationId).catch(() => undefined);
-    unlisten.current?.();
-    unlisten.current = null;
   }, [sessionKey]);
 
   useEffect(() => {
@@ -80,7 +83,7 @@ export function ThreatScanPanel({
       if (snapshot.deviceId !== deviceId || snapshot.sessionRevision !== sessionRevision) {
         setUsers([]);
         setUserId(null);
-        setError(new DeviceApiError("selectionExpired", "The selected device connection changed. Refresh the device selection."));
+        setError(toDeviceApiError({ code: "selectionExpired" }, { operation: "threatScan", stage: "scanPreflight" }));
         return;
       }
       setUsers(snapshot.users);
@@ -88,7 +91,9 @@ export function ThreatScanPanel({
         ? current
         : snapshot.users.find((user) => user.kind === "primary")?.id ?? snapshot.users[0]?.id ?? null);
     }).catch((cause: unknown) => {
-      if (mounted && sessionKeyRef.current === sessionKey) setError(toDeviceApiError(cause));
+      if (mounted && sessionKeyRef.current === sessionKey) {
+        setError(toDeviceApiError(cause, { operation: "profileListing", stage: "profileListing" }));
+      }
     }).finally(() => {
       if (mounted && sessionKeyRef.current === sessionKey) setLoadingProfiles(false);
     });
@@ -102,9 +107,13 @@ export function ThreatScanPanel({
     const operationId = activeOperation.current;
     activeOperation.current = null;
     if (operationId) void cancelDeviceOperation(operationId).catch(() => undefined);
-    unlisten.current?.();
-    unlisten.current = null;
   }, []);
+
+  useEffect(() => {
+    if (!busy) return;
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   const run = async () => {
     if (busy || deviceId === null || sessionRevision === null || userId === null || !isDesktopShell()) return;
@@ -112,14 +121,17 @@ export function ThreatScanPanel({
     const requestSession = sessionKey;
     const requestUserId = userId;
     activeOperation.current = operationId;
+    const startedAt = Date.now();
     setBusy(true);
     setError(null);
     setReport(null);
     setProgress(null);
     setLiveFindings([]);
     setVisibleCount(PAGE_SIZE);
+    setScanStartedAt(startedAt);
+    setClockNow(startedAt);
     try {
-      const stopListening = await listenForThreatScanProgress((next) => {
+      const onProgress = (next: ThreatScanProgress) => {
         if (
           activeOperation.current !== operationId ||
           sessionKeyRef.current !== requestSession ||
@@ -132,31 +144,34 @@ export function ThreatScanPanel({
         if (next.newlyObservedFindings.length) {
           setLiveFindings((current) => mergeFindings(current, next.newlyObservedFindings));
         }
-      });
-      unlisten.current = stopListening;
+      };
       const result = await runThreatScan(
         operationId,
         deviceId,
         sessionRevision,
         requestUserId,
         strategy,
+        onProgress,
       );
       if (sessionKeyRef.current !== requestSession) return;
       if (result.deviceId !== deviceId || result.sessionRevision !== sessionRevision || result.userId !== requestUserId) {
-        setError(new DeviceApiError("selectionExpired", "The selected device or profile changed. Stale scan results were discarded."));
+        setError(toDeviceApiError({ code: "selectionExpired" }, { operation: "threatScan", stage: "scanSessionValidation" }));
         setReport(null);
         return;
       }
       setReport(result);
+      onReport?.(result);
       setProgress(null);
     } catch (cause) {
       if (sessionKeyRef.current === requestSession) {
-        setError(toDeviceApiError(cause));
+        setError(toDeviceApiError(cause, {
+          operation: "threatScan",
+          stage: "scanPreflight",
+          partialResultsAvailable: liveFindings.length > 0,
+        }));
         setReport(null);
       }
     } finally {
-      unlisten.current?.();
-      unlisten.current = null;
       if (activeOperation.current === operationId) activeOperation.current = null;
       if (sessionKeyRef.current === requestSession) setBusy(false);
     }
@@ -168,7 +183,7 @@ export function ThreatScanPanel({
     try {
       await cancelDeviceOperation(operationId);
     } catch (cause) {
-      setError(toDeviceApiError(cause));
+      setError(toDeviceApiError(cause, { operation: "threatScan", stage: "scanPreflight" }));
     }
   };
 
@@ -208,7 +223,9 @@ export function ThreatScanPanel({
   }
 
   const live = report?.findings ?? liveFindings;
+  const visibleFindings = live.slice(0, visibleCount);
   const counts = report ? classificationCounts(report.applications) : null;
+  const elapsedMs = busy && scanStartedAt !== null ? Math.max(0, clockNow - scanStartedAt) : 0;
 
   return (
     <section className="inventory-card threat-scan-card" aria-labelledby="threat-scan-title" aria-busy={busy}>
@@ -250,7 +267,7 @@ export function ThreatScanPanel({
         Smart is the recommended default. It screens package-manager data, checks a bounded set of third-party and shell-installed packages, then reads APK details only for selected permission combinations. Deep is still limited by inspection count, elapsed time, APK transfer, and temporary storage budgets. Skipped applications remain uninspected.
       </p>
 
-      {error ? <div className="device-error" role="alert">{error.message}</div> : null}
+      {error ? <OperationErrorPanel error={error} mode={mode} /> : null}
 
       {busy && progress ? (
         <div className="scan-progress" role="status" aria-live="polite">
@@ -259,7 +276,8 @@ export function ThreatScanPanel({
             <span>{progress.completed} of {progress.total || "…"}</span>
           </div>
           <progress max={Math.max(progress.total, 1)} value={Math.min(progress.completed, Math.max(progress.total, 1))} />
-          <p>{progress.currentPackageId ? `Inspecting ${progress.currentPackageId}` : "Reading the selected profile inventory"} · APK bytes transferred: {formatBytes(progress.apkTransferBytes)}</p>
+          <p className="scan-live-metrics">Elapsed {formatDuration(elapsedMs)} <span aria-hidden="true">·</span> APK transfer {formatBytes(progress.apkTransferBytes)}</p>
+          <p>{progress.currentPackageId ? `Inspecting ${progress.currentPackageId}` : "Reading the selected profile inventory"}</p>
           {progress.newlyObservedFindings.length || live.length ? (
             <p>Progressive findings: {live.length}. Review them below while the scan continues.</p>
           ) : null}
@@ -268,22 +286,16 @@ export function ThreatScanPanel({
 
       {report ? <ScanSummary report={report} counts={counts!} /> : null}
 
-      {report && live.length ? (
+      {live.length ? (
         <section className="scan-findings" aria-labelledby="scan-findings-title">
           <div className="scan-section-heading">
             <div>
               <p className="eyebrow">REVIEW INDICATORS</p>
-              <h3 id="scan-findings-title">Findings ({live.length})</h3>
+              <h3 id="scan-findings-title">{report ? "Findings" : "Findings observed so far"} ({live.length})</h3>
             </div>
           </div>
-          {live.map((item) => <FindingCard key={`${item.packageId}:${item.finding.ruleId}`} item={item} mode={mode} />)}
-        </section>
-      ) : null}
-
-      {busy && live.length ? (
-        <section className="scan-findings" aria-label="Progressive findings">
-          <h3>Findings so far ({live.length})</h3>
-          {live.map((item) => <FindingCard key={`${item.packageId}:${item.finding.ruleId}`} item={item} mode={mode} />)}
+          {visibleFindings.map((item) => <FindingCard key={`${item.packageId}:${item.finding.ruleId}`} item={item} mode={mode} />)}
+          {visibleCount < live.length ? <button className="button-secondary scan-more" type="button" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>Show 50 more findings</button> : null}
         </section>
       ) : null}
 
@@ -385,6 +397,18 @@ function FindingCard({ item, mode }: { item: PackageFinding; mode: ViewingMode }
 
 function ApplicationResultCard({ application, mode }: { application: ApplicationScanResult; mode: ViewingMode }) {
   const findings = application.findings;
+  const metadataDiagnostic = application.metadataDiagnostic && application.metadataError
+    ? toDeviceApiError(
+      { code: application.metadataError, diagnostic: application.metadataDiagnostic },
+      { operation: "apkMetadataExtraction", stage: "scanMetadataInspection", partialResultsAvailable: true },
+    )
+    : null;
+  const permissionDiagnostic = application.permissionDiagnostic && application.permissionError
+    ? toDeviceApiError(
+      { code: application.permissionError, diagnostic: application.permissionDiagnostic },
+      { operation: "permissionInspection", stage: "scanPermissionInspection", partialResultsAvailable: true },
+    )
+    : null;
   return (
     <article className="scan-application-row">
       <div className="scan-application-heading">
@@ -392,6 +416,15 @@ function ApplicationResultCard({ application, mode }: { application: Application
         <span className={`classification-badge classification-badge--${application.classification}`}>{classificationLabel(application.classification)}</span>
       </div>
       <p className="scan-section-states">APK metadata: {sectionLabel(application.metadataState, application.metadataSkipReason, application.metadataError)} · Permissions: {sectionLabel(application.permissionState, application.permissionSkipReason, application.permissionError)}</p>
+      {(metadataDiagnostic || permissionDiagnostic) ? mode === "advanced" ? (
+        <details className="scan-evidence-details">
+          <summary>Inspection diagnostics</summary>
+          {metadataDiagnostic ? <OperationErrorPanel error={metadataDiagnostic} mode="advanced" /> : null}
+          {permissionDiagnostic ? <OperationErrorPanel error={permissionDiagnostic} mode="advanced" /> : null}
+        </details>
+      ) : (
+        <p className="scan-limitation">Some inspection details were unavailable. The result uses only evidence that could be collected.</p>
+      ) : null}
       {findings.map((finding) => <p className="scan-inline-finding" key={finding.ruleId}><strong>{finding.title}.</strong> {finding.explanation}</p>)}
       {findings.length === 0 && application.classification === "noConcerningFindings" ? <p>No concerning rule matched the evidence collected for this package.</p> : null}
       {findings.length === 0 && application.classification === "insufficientEvidence" ? <p>Available evidence was not enough to assess all configured detection areas.</p> : null}

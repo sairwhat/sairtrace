@@ -5,33 +5,68 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App } from "./App";
 import { isDesktopShell } from "./deviceApi";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+  delete document.documentElement.dataset.theme;
+  delete document.documentElement.dataset.themePreference;
+});
 
-describe("SairTrace desktop shell", () => {
-  it("explains that device access is available only in the desktop app without inventing data", () => {
+describe("SairTrace workstation shell", () => {
+  it("shows an honest empty device state without inventing information", () => {
     render(<App />);
 
-    expect(screen.getByRole("heading", { level: 1, name: "See clearly. Decide safely." })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Device overview" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Skip to content" }).getAttribute("href")).toBe("#main-content");
     expect(screen.getByRole("heading", { name: "Open the SairTrace desktop app to connect a device" })).toBeTruthy();
-    expect(screen.queryByText(/Device 1|ADB [0-9]/)).toBeNull();
-    expect(screen.queryByText(/apps scanned|risk score|threats found/i)).toBeNull();
+    expect(screen.getByText("No scan yet")).toBeTruthy();
+    expect(screen.getByText("Not measured")).toBeTruthy();
+    expect(screen.queryByText(/Device 1|ADB [0-9]|risk score|threats found/i)).toBeNull();
   });
 
-  it("requires a selected desktop device before showing an application inventory", async () => {
+  it("requires a selected desktop device before showing an application inventory or scan", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(screen.getByRole("button", { name: "App inventory" }));
     expect(screen.getByRole("heading", { name: "Select an authorized device to inspect its applications" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("Go to Overview");
+
+    await user.click(screen.getByRole("button", { name: "Threat detection" }));
+    expect(screen.getByRole("heading", { name: "Select an authorized device to scan" })).toBeTruthy();
+  });
+
+  it("persists the information mode across navigation and restarts", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
+    await user.click(screen.getByRole("button", { name: "App inventory" }));
+    expect(screen.getByRole("button", { name: "Advanced" }).getAttribute("aria-pressed")).toBe("true");
+    expect(window.localStorage.getItem("st.mode")).toBe("advanced");
+
+    unmount();
+    render(<App />);
+    expect(screen.getByRole("button", { name: "Advanced" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("exposes only supported settings and applies theme and scan defaults locally", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText("Theme"), "dark");
+    await user.selectOptions(screen.getByLabelText("Default scan strategy"), "deep");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(window.localStorage.getItem("st.theme")).toBe("dark");
+    expect(window.localStorage.getItem("st.scanStrategy")).toBe("deep");
+    expect(screen.queryByLabelText(/ADB executable path/i)).toBeNull();
   });
 
   it("uses the native bridge only in the desktop shell", () => {
     expect(isDesktopShell()).toBe(false);
   });
 
-  it("supports keyboard navigation between primary views", async () => {
+  it("supports keyboard navigation and keeps unavailable modules explicit", async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -39,56 +74,14 @@ describe("SairTrace desktop shell", () => {
     const inventory = screen.getByRole("button", { name: "App inventory" });
     overview.focus();
     await user.keyboard("{Tab}");
-
     expect(document.activeElement).toBe(inventory);
     await user.keyboard("{Enter}");
     expect(inventory.getAttribute("aria-current")).toBe("page");
-    expect(screen.getByRole("heading", { level: 1, name: "App inventory" })).toBeTruthy();
-  });
+    expect(screen.getByRole("heading", { level: 1, name: "Application inventory" })).toBeTruthy();
 
-  it("switches between Simple and Advanced content with accessible pressed state", async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    const simple = screen.getByRole("button", { name: "Simple" });
-    const advanced = screen.getByRole("button", { name: "Advanced" });
-    expect(simple.getAttribute("aria-pressed")).toBe("true");
-
-    await user.click(advanced);
-    expect(advanced.getAttribute("aria-pressed")).toBe("true");
-    expect(simple.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByRole("heading", { name: "Implementation details" })).toBeTruthy();
-    expect(screen.getByText("Operation-specific")).toBeTruthy();
-  });
-
-  it("explains explicit selection and read-only inspection", () => {
-    render(<App />);
-
-    expect(screen.getByText("Confirm authorization")).toBeTruthy();
-    expect(screen.getByText("Inventory reads package metadata only; SairTrace cannot change applications.")).toBeTruthy();
-  });
-
-  it("keeps tracing and history states explicit rather than inventing activity", async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    await user.click(screen.getByRole("button", { name: "Activity trace" }));
-    expect(screen.getByRole("heading", { name: "Activity trace" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("Activity tracing is not implemented or running.");
-
-    await user.click(screen.getByRole("button", { name: "History" }));
-    expect(screen.getByRole("status").textContent).toContain("No history has been recorded");
-    expect(screen.getByRole("status").textContent).toContain("No scan or activity history is stored.");
-    expect(screen.getByRole("status").textContent).toContain("Local history is not implemented.");
-  });
-
-  it("requires an explicitly selected device before showing threat scan results", async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    await user.click(screen.getByRole("button", { name: "Threat detection" }));
-    expect(screen.getByRole("heading", { level: 1, name: "Threat detection" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Select an authorized device to scan" })).toBeTruthy();
-    expect(screen.queryByText(/Review suggested|Elevated concern|High concern/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Activity trace/ }));
+    expect(screen.getByRole("heading", { name: "Activity tracing is planned" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /History/ }));
+    expect(screen.getByRole("heading", { name: "No local history is stored" })).toBeTruthy();
   });
 });
