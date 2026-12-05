@@ -2,6 +2,7 @@
 
 mod discovery;
 mod inventory;
+mod permissions;
 mod process;
 mod service;
 

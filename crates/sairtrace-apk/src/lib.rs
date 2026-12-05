@@ -4,11 +4,11 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
-    fs,
-    io::{self, Cursor, Read, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -25,18 +25,22 @@ use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader, Limits, Rg
 use sairtrace_core::{
     application::{
         ApplicationIconMetadata, ApplicationIconState, ApplicationLabelState,
-        ApplicationManifestMetadata, LocalizedApplicationLabel, Observation,
-        SigningCertificateMetadata,
+        ApplicationManifestMetadata, ApplicationMetadataWarning, ApplicationMetadataWarningCode,
+        LocalizedApplicationLabel, Observation, SigningCertificateMetadata,
     },
     device::{CancellationToken, DeviceError, DeviceErrorCode},
 };
 use zip::ZipArchive;
 
-const MAX_APK_BYTES: usize = 64 * 1024 * 1024;
+// Keep APK memory bounded while supporting the 230.6 MB Chrome base APK
+// measured on the Galaxy A71 Android 13 verification device.
+const MAX_APK_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 10_000;
 const MAX_RESOURCE_TABLE_ENTRIES: usize = 20_000;
 const MAX_CENTRAL_DIRECTORY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_APK_SIGNING_BLOCK_BYTES: usize = 4 * 1024 * 1024;
+const MAX_V1_SIGNATURE_ENTRY_BYTES: usize = 1024 * 1024;
+const MAX_V1_SIGNATURE_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ICON_ENTRY_BYTES: usize = 1024 * 1024;
 const MAX_ICON_DIMENSION: u32 = 512;
 const THUMBNAIL_DIMENSION: u32 = 128;
@@ -57,6 +61,31 @@ pub struct ApkAnalysis {
     pub icon: ApplicationIconMetadata,
     pub manifest: ApplicationManifestMetadata,
     pub signing_certificates: Observation<Vec<SigningCertificateMetadata>>,
+    pub warnings: Vec<ApplicationMetadataWarning>,
+}
+
+/// A private, short-lived local file used to stream one selected APK from ADB
+/// and analyze it without keeping the full artifact in a Rust byte buffer.
+pub struct StagedApk {
+    directory: PathBuf,
+    path: PathBuf,
+}
+
+impl StagedApk {
+    pub fn create() -> Result<Self, DeviceError> {
+        create_staged_apk()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StagedApk {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_dir(&self.directory);
+    }
 }
 
 #[derive(Default)]
@@ -75,6 +104,18 @@ impl ApkAnalyzer {
         expected_package_id: &str,
         cancellation: &CancellationToken,
     ) -> Result<ApkAnalysis, DeviceError> {
+        let staged_apk = StagedApk::create()?;
+        fs::write(staged_apk.path(), apk)
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+        self.analyze_apk_file(staged_apk.path(), expected_package_id, cancellation)
+    }
+
+    pub fn analyze_apk_file(
+        &self,
+        apk_path: &Path,
+        expected_package_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApkAnalysis, DeviceError> {
         if cancellation.is_cancelled() {
             return Err(DeviceError::new(if cancellation.is_timed_out() {
                 DeviceErrorCode::TimedOut
@@ -82,16 +123,23 @@ impl ApkAnalyzer {
                 DeviceErrorCode::Cancelled
             }));
         }
-        if apk.len() > MAX_APK_BYTES {
+        let metadata = fs::symlink_metadata(apk_path)
+            .map_err(|_| DeviceError::new(DeviceErrorCode::ApkNotAccessible))?;
+        if !metadata.file_type().is_file() {
+            return Err(DeviceError::new(DeviceErrorCode::ApkMalformed));
+        }
+        if metadata.len() > MAX_APK_BYTES as u64 {
             return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
         }
-        validate_zip_index(apk)?;
+        let apk_path = apk_path
+            .canonicalize()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::ApkNotAccessible))?;
+        validate_zip_index_file(&apk_path)?;
         let aapt2 = self.locate_aapt2()?;
-        let temp_apk = TempApk::new(apk)?;
         let badging = run_aapt2(
             &aapt2,
             &["dump", "badging"],
-            &temp_apk.path,
+            &apk_path,
             &[],
             MAX_BADGING_OUTPUT,
             AAPT_TIMEOUT,
@@ -102,15 +150,31 @@ impl ApkAnalyzer {
             return Err(DeviceError::new(DeviceErrorCode::ApkMalformed));
         }
 
+        let mut warnings = Vec::new();
         let icon = match parsed.icon_path.as_deref() {
-            Some(icon_path) => self.read_icon(apk, &temp_apk.path, icon_path, cancellation)?,
+            Some(icon_path) => match self.read_icon(&apk_path, icon_path, cancellation) {
+                Ok(icon) => icon,
+                Err(IconReadError::Warning {
+                    code,
+                    observed,
+                    limit,
+                }) => {
+                    warnings.push(ApplicationMetadataWarning {
+                        code,
+                        observed: observed.map(|value| value as u64),
+                        limit: limit.map(|value| value as u64),
+                    });
+                    unavailable_icon()
+                }
+                Err(IconReadError::Device(error)) => return Err(error),
+            },
             None => ApplicationIconMetadata {
                 state: ApplicationIconState::Missing,
                 adaptive: false,
                 data_url: None,
             },
         };
-        let signing_certificates = read_signing_certificates(apk);
+        let signing_certificates = read_signing_certificates_file(&apk_path);
 
         Ok(ApkAnalysis {
             labels: parsed.labels,
@@ -124,6 +188,7 @@ impl ApkAnalyzer {
                 split_names: parsed.split_name.into_iter().collect(),
             },
             signing_certificates,
+            warnings,
         })
     }
 
@@ -144,15 +209,14 @@ impl ApkAnalyzer {
 
     fn read_icon(
         &self,
-        apk: &[u8],
         apk_path: &Path,
         entry_path: &str,
         cancellation: &CancellationToken,
-    ) -> Result<ApplicationIconMetadata, DeviceError> {
+    ) -> Result<ApplicationIconMetadata, IconReadError> {
         if !valid_resource_path(entry_path) {
             return Ok(unknown_icon());
         }
-        let entry = read_zip_entry(apk, entry_path)?;
+        let entry = read_zip_entry_file(apk_path, entry_path).map_err(IconReadError::from)?;
         if entry_path.ends_with(".xml") {
             let xml_tree = run_aapt2(
                 &self.locate_aapt2()?,
@@ -162,21 +226,35 @@ impl ApkAnalyzer {
                 MAX_BADGING_OUTPUT,
                 AAPT_TIMEOUT,
                 cancellation,
-            )?;
-            let tree_text = std::str::from_utf8(&xml_tree)
-                .map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
-            return self.read_xml_icon(apk, apk_path, tree_text, cancellation);
+            )
+            .map_err(IconReadError::from)?;
+            let tree_text = std::str::from_utf8(&xml_tree).map_err(|_| {
+                IconReadError::Device(DeviceError::new(DeviceErrorCode::ApkMalformed))
+            })?;
+            return self.read_xml_icon(apk_path, tree_text, cancellation);
         }
-        raster_icon(&entry, false)
+        raster_icon(&entry, false).map_err(IconReadError::from)
     }
 
     fn read_xml_icon(
         &self,
-        apk: &[u8],
         apk_path: &Path,
         tree_text: &str,
         cancellation: &CancellationToken,
-    ) -> Result<ApplicationIconMetadata, DeviceError> {
+    ) -> Result<ApplicationIconMetadata, IconReadError> {
+        let adaptive_layers = parse_adaptive_layers(tree_text);
+        let resource_keys = if let Some((background, foreground)) = &adaptive_layers {
+            vec![background.clone(), foreground.clone()]
+        } else {
+            vector_resource_references(tree_text)
+        };
+        if resource_keys.iter().any(|key| is_framework_resource(key)) {
+            return Err(IconReadError::Warning {
+                code: ApplicationMetadataWarningCode::IconFrameworkResourceUnavailable,
+                observed: None,
+                limit: None,
+            });
+        }
         let resource_dump = run_aapt2(
             &self.locate_aapt2()?,
             &["dump", "resources"],
@@ -185,11 +263,29 @@ impl ApkAnalyzer {
             MAX_RESOURCE_OUTPUT,
             AAPT_TIMEOUT,
             cancellation,
-        )?;
+        )
+        .map_err(|error| {
+            if error.code == DeviceErrorCode::ApkLimitExceeded {
+                IconReadError::Warning {
+                    code: ApplicationMetadataWarningCode::IconResourceOutputLimit,
+                    observed: Some(MAX_RESOURCE_OUTPUT.saturating_add(1)),
+                    limit: Some(MAX_RESOURCE_OUTPUT),
+                }
+            } else {
+                IconReadError::Device(error)
+            }
+        })?;
         let resource_text = std::str::from_utf8(&resource_dump)
-            .map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
-        let resources = parse_resource_values(resource_text)?;
-        let Some((background, foreground)) = parse_adaptive_layers(tree_text) else {
+            .map_err(|_| IconReadError::Device(DeviceError::new(DeviceErrorCode::ApkMalformed)))?;
+        let resources =
+            parse_requested_resource_values(resource_text, &resource_keys).map_err(|limit| {
+                IconReadError::Warning {
+                    code: ApplicationMetadataWarningCode::IconResourceScanLimit,
+                    observed: Some(limit.observed),
+                    limit: Some(limit.limit),
+                }
+            })?;
+        let Some((background, foreground)) = adaptive_layers else {
             if tree_text
                 .lines()
                 .any(|line| line.trim_start().starts_with("E: vector"))
@@ -201,7 +297,8 @@ impl ApkAnalyzer {
                         data_url: None,
                     });
                 };
-                return icon_from_image(DynamicImage::ImageRgba8(vector), false);
+                return icon_from_image(DynamicImage::ImageRgba8(vector), false)
+                    .map_err(IconReadError::from);
             }
             return Ok(ApplicationIconMetadata {
                 state: ApplicationIconState::Unsupported,
@@ -214,7 +311,7 @@ impl ApkAnalyzer {
         let background = resolve_resource_value(&background, &resources);
         let foreground = resolve_resource_value(&foreground, &resources);
         let Some(background) =
-            self.load_adaptive_layer(apk, apk_path, &background, &resources, cancellation)?
+            self.load_adaptive_layer(apk_path, &background, &resources, cancellation)?
         else {
             return Ok(ApplicationIconMetadata {
                 state: ApplicationIconState::Unsupported,
@@ -223,7 +320,7 @@ impl ApkAnalyzer {
             });
         };
         let Some(foreground) =
-            self.load_adaptive_layer(apk, apk_path, &foreground, &resources, cancellation)?
+            self.load_adaptive_layer(apk_path, &foreground, &resources, cancellation)?
         else {
             return Ok(ApplicationIconMetadata {
                 state: ApplicationIconState::Unsupported,
@@ -234,17 +331,16 @@ impl ApkAnalyzer {
         let mut canvas = adaptive_layer_canvas(&background);
         let foreground = adaptive_layer_canvas(&foreground);
         image::imageops::overlay(&mut canvas, &foreground, 0, 0);
-        icon_from_image(DynamicImage::ImageRgba8(canvas), true)
+        icon_from_image(DynamicImage::ImageRgba8(canvas), true).map_err(IconReadError::from)
     }
 
     fn load_adaptive_layer(
         &self,
-        apk: &[u8],
         apk_path: &Path,
         value: &str,
         resources: &HashMap<String, String>,
         cancellation: &CancellationToken,
-    ) -> Result<Option<RgbaImage>, DeviceError> {
+    ) -> Result<Option<RgbaImage>, IconReadError> {
         let value = resolve_resource_value(value, resources);
         if let Some(color) = parse_color(&value) {
             return Ok(Some(RgbaImage::from_pixel(
@@ -256,7 +352,7 @@ impl ApkAnalyzer {
         if !valid_resource_path(&value) {
             return Ok(None);
         }
-        let bytes = read_zip_entry(apk, &value)?;
+        let bytes = read_zip_entry_file(apk_path, &value).map_err(IconReadError::from)?;
         if value.ends_with(".xml") {
             let xml_tree = run_aapt2(
                 &self.locate_aapt2()?,
@@ -266,12 +362,14 @@ impl ApkAnalyzer {
                 MAX_BADGING_OUTPUT,
                 AAPT_TIMEOUT,
                 cancellation,
-            )?;
-            let xml_tree = std::str::from_utf8(&xml_tree)
-                .map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
+            )
+            .map_err(IconReadError::from)?;
+            let xml_tree = std::str::from_utf8(&xml_tree).map_err(|_| {
+                IconReadError::Device(DeviceError::new(DeviceErrorCode::ApkMalformed))
+            })?;
             return Ok(render_vector(xml_tree, resources));
         }
-        decode_raster(&bytes)
+        decode_raster(&bytes).map_err(IconReadError::from)
     }
 }
 
@@ -280,6 +378,48 @@ fn unknown_icon() -> ApplicationIconMetadata {
         state: ApplicationIconState::Unknown,
         adaptive: false,
         data_url: None,
+    }
+}
+
+fn unavailable_icon() -> ApplicationIconMetadata {
+    ApplicationIconMetadata {
+        state: ApplicationIconState::Unavailable,
+        adaptive: false,
+        data_url: None,
+    }
+}
+
+enum IconReadError {
+    Device(DeviceError),
+    Warning {
+        code: ApplicationMetadataWarningCode,
+        observed: Option<usize>,
+        limit: Option<usize>,
+    },
+}
+
+impl From<DeviceError> for IconReadError {
+    fn from(error: DeviceError) -> Self {
+        match error.code {
+            DeviceErrorCode::ApkLimitExceeded => Self::Warning {
+                code: ApplicationMetadataWarningCode::IconAssetLimit,
+                observed: error.observed_bytes,
+                limit: error.limit_bytes,
+            },
+            DeviceErrorCode::ApkNotAccessible => Self::Warning {
+                code: ApplicationMetadataWarningCode::IconAssetUnavailable,
+                observed: None,
+                limit: None,
+            },
+            DeviceErrorCode::ApkMalformed
+            | DeviceErrorCode::BuildToolFailed
+            | DeviceErrorCode::ApkToolsNotFound => Self::Warning {
+                code: ApplicationMetadataWarningCode::IconResourceFormatUnsupported,
+                observed: None,
+                limit: None,
+            },
+            _ => Self::Device(error),
+        }
     }
 }
 
@@ -389,60 +529,44 @@ fn parse_version(value: &str) -> Option<Vec<u32>> {
     (!parts.is_empty()).then_some(parts)
 }
 
-struct TempApk {
-    directory: PathBuf,
-    path: PathBuf,
-}
-
-impl TempApk {
-    fn new(bytes: &[u8]) -> Result<Self, DeviceError> {
-        let root = env::temp_dir();
-        for _ in 0..8 {
-            let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let directory = root.join(format!(
-                "sairtrace-apk-{}-{nanos:x}-{id:x}",
-                std::process::id()
-            ));
-            match fs::create_dir(&directory) {
-                Ok(()) => {
-                    #[cfg(unix)]
-                    if fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).is_err() {
-                        let _ = fs::remove_dir(&directory);
-                        return Err(DeviceError::new(DeviceErrorCode::Internal));
-                    }
-                    let path = directory.join("artifact.apk");
-                    let result = fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)
-                        .and_then(|mut file| {
-                            file.write_all(bytes)?;
-                            file.flush()
-                        });
-                    if result.is_err() {
-                        let _ = fs::remove_file(&path);
-                        let _ = fs::remove_dir(&directory);
-                        return Err(DeviceError::new(DeviceErrorCode::Internal));
-                    }
-                    return Ok(Self { directory, path });
+fn create_staged_apk() -> Result<StagedApk, DeviceError> {
+    let root = env::temp_dir();
+    for _ in 0..8 {
+        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let directory = root.join(format!(
+            "sairtrace-apk-{}-{nanos:x}-{id:x}",
+            std::process::id()
+        ));
+        match fs::create_dir(&directory) {
+            Ok(()) => {
+                #[cfg(unix)]
+                if fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).is_err() {
+                    let _ = fs::remove_dir(&directory);
+                    return Err(DeviceError::new(DeviceErrorCode::Internal));
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(_) => return Err(DeviceError::new(DeviceErrorCode::Internal)),
+                let path = directory.join("artifact.apk");
+                if OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .is_err()
+                {
+                    let _ = fs::remove_file(&path);
+                    let _ = fs::remove_dir(&directory);
+                    return Err(DeviceError::new(DeviceErrorCode::Internal));
+                }
+                return Ok(StagedApk { directory, path });
             }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(DeviceError::new(DeviceErrorCode::Internal)),
         }
-        Err(DeviceError::new(DeviceErrorCode::Internal))
     }
-}
-
-impl Drop for TempApk {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-        let _ = fs::remove_dir(&self.directory);
-    }
+    Err(DeviceError::new(DeviceErrorCode::Internal))
 }
 
 #[cfg(unix)]
@@ -734,6 +858,7 @@ fn limit_text(value: &str, max_bytes: usize) -> String {
     output
 }
 
+#[cfg(test)]
 fn validate_zip_index(bytes: &[u8]) -> Result<(), DeviceError> {
     if bytes.len() < 22 {
         return Err(DeviceError::new(DeviceErrorCode::ApkMalformed));
@@ -794,6 +919,86 @@ fn validate_zip_index(bytes: &[u8]) -> Result<(), DeviceError> {
     Ok(())
 }
 
+fn validate_zip_index_file(path: &Path) -> Result<(), DeviceError> {
+    let mut file =
+        File::open(path).map_err(|_| DeviceError::new(DeviceErrorCode::ApkNotAccessible))?;
+    let file_len = usize::try_from(
+        file.metadata()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::ApkNotAccessible))?
+            .len(),
+    )
+    .map_err(|_| DeviceError::new(DeviceErrorCode::ApkLimitExceeded))?;
+    if file_len < 22 {
+        return Err(DeviceError::new(DeviceErrorCode::ApkMalformed));
+    }
+    if file_len > MAX_APK_BYTES {
+        return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+    }
+    let tail_start = file_len.saturating_sub(22 + u16::MAX as usize);
+    let mut tail = vec![0; file_len - tail_start];
+    file.seek(SeekFrom::Start(tail_start as u64))
+        .and_then(|_| file.read_exact(&mut tail))
+        .map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
+    let end_record = tail
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")
+        .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
+    if end_record + 22 > tail.len() {
+        return Err(DeviceError::new(DeviceErrorCode::ApkMalformed));
+    }
+    let comment_length = read_u16(&tail, end_record + 20)? as usize;
+    if end_record + 22 + comment_length != tail.len() {
+        return Err(DeviceError::new(DeviceErrorCode::ApkMalformed));
+    }
+    let disk_number = read_u16(&tail, end_record + 4)?;
+    let central_directory_disk = read_u16(&tail, end_record + 6)?;
+    let disk_entries = read_u16(&tail, end_record + 8)?;
+    let total_entries = read_u16(&tail, end_record + 10)?;
+    let directory_size = read_u32(&tail, end_record + 12)? as usize;
+    let directory_offset = read_u32(&tail, end_record + 16)? as usize;
+    let end_record_offset = tail_start
+        .checked_add(end_record)
+        .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
+    if disk_number != 0
+        || central_directory_disk != 0
+        || disk_entries != total_entries
+        || total_entries == u16::MAX
+        || directory_size == u32::MAX as usize
+        || directory_offset == u32::MAX as usize
+    {
+        return Err(DeviceError::new(DeviceErrorCode::ApkMalformed));
+    }
+    if total_entries as usize > MAX_ZIP_ENTRIES
+        || directory_size > MAX_CENTRAL_DIRECTORY_BYTES
+        || directory_offset
+            .checked_add(directory_size)
+            .is_none_or(|end| end > end_record_offset)
+    {
+        return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+    }
+    if directory_offset >= 24 {
+        let mut signing_block_tail = [0u8; 24];
+        file.seek(SeekFrom::Start((directory_offset - 24) as u64))
+            .and_then(|_| file.read_exact(&mut signing_block_tail))
+            .map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
+        if &signing_block_tail[8..] == b"APK Sig Block 42" {
+            let block_size = usize::try_from(u64::from_le_bytes(
+                signing_block_tail[..8]
+                    .try_into()
+                    .map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?,
+            ))
+            .map_err(|_| DeviceError::new(DeviceErrorCode::ApkLimitExceeded))?;
+            let total_size = block_size
+                .checked_add(8)
+                .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkLimitExceeded))?;
+            if total_size > MAX_APK_SIGNING_BLOCK_BYTES || total_size > directory_offset {
+                return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, DeviceError> {
     let value = bytes
         .get(offset..offset + 2)
@@ -808,6 +1013,7 @@ fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, DeviceError> {
     Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
 }
 
+#[cfg(test)]
 fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, DeviceError> {
     let value = bytes
         .get(offset..offset + 8)
@@ -817,12 +1023,44 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, DeviceError> {
     ]))
 }
 
+#[cfg(test)]
 fn read_zip_entry(apk: &[u8], entry_path: &str) -> Result<Vec<u8>, DeviceError> {
     validate_zip_index(apk)?;
     let mut archive = ZipArchive::new(Cursor::new(apk))
         .map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
     if archive.len() > MAX_ZIP_ENTRIES {
         return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+    }
+    let entry = archive
+        .by_name(entry_path)
+        .map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
+    if entry.is_symlink() || !entry.is_file() || entry.size() > MAX_ICON_ENTRY_BYTES as u64 {
+        return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+    }
+    let mut limited = entry.take(MAX_ICON_ENTRY_BYTES as u64 + 1);
+    let mut bytes = Vec::with_capacity((MAX_ICON_ENTRY_BYTES / 4).min(64 * 1024));
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
+    if bytes.len() > MAX_ICON_ENTRY_BYTES {
+        return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+    }
+    Ok(bytes)
+}
+
+fn read_zip_entry_file(path: &Path, entry_path: &str) -> Result<Vec<u8>, DeviceError> {
+    validate_zip_index_file(path)?;
+    let file = File::open(path).map_err(|_| DeviceError::new(DeviceErrorCode::ApkNotAccessible))?;
+    let mut archive =
+        ZipArchive::new(file).map_err(|_| DeviceError::new(DeviceErrorCode::ApkMalformed))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+    }
+    if !archive
+        .file_names()
+        .any(|name| name.is_ok_and(|name| name.as_ref() == entry_path))
+    {
+        return Err(DeviceError::new(DeviceErrorCode::ApkNotAccessible));
     }
     let entry = archive
         .by_name(entry_path)
@@ -1016,6 +1254,7 @@ fn parse_adaptive_layers(tree: &str) -> Option<(String, String)> {
     Some((background?, foreground?))
 }
 
+#[cfg(test)]
 fn parse_resource_values(output: &str) -> Result<HashMap<String, String>, DeviceError> {
     let mut values = HashMap::new();
     let mut current_keys: Vec<String> = Vec::new();
@@ -1047,6 +1286,125 @@ fn parse_resource_values(output: &str) -> Result<HashMap<String, String>, Device
         }
     }
     Ok(values)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ResourceScanLimit {
+    observed: usize,
+    limit: usize,
+}
+
+/// Resolve only resource keys referenced by the selected icon. Each lookup
+/// pass is capped at the existing entry limit; successful early matches stop
+/// scanning before unrelated rows consume that budget.
+fn parse_requested_resource_values(
+    output: &str,
+    requested: &[String],
+) -> Result<HashMap<String, String>, ResourceScanLimit> {
+    const MAX_REFERENCE_DEPTH: usize = 8;
+    let mut pending = requested.to_vec();
+    let mut resources = HashMap::new();
+
+    for _ in 0..=MAX_REFERENCE_DEPTH {
+        let missing = pending
+            .iter()
+            .filter(|key| {
+                let normalized = key.strip_prefix('@').unwrap_or(key);
+                !resources.contains_key(*key) && !resources.contains_key(normalized)
+            })
+            .cloned()
+            .collect::<HashSet<_>>();
+        if missing.is_empty() {
+            return Ok(resources);
+        }
+
+        let mut current_keys = Vec::<String>::new();
+        let mut current_is_requested = false;
+        let mut scanned = 0usize;
+        let mut found_all = false;
+        for line in output.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("resource ") {
+                scanned += 1;
+                if scanned > MAX_RESOURCE_TABLE_ENTRIES {
+                    return Err(ResourceScanLimit {
+                        observed: scanned,
+                        limit: MAX_RESOURCE_TABLE_ENTRIES,
+                    });
+                }
+                current_keys.clear();
+                let mut fields = rest.split_whitespace();
+                if let Some(id) = fields.next().filter(|id| valid_resource_id(id)) {
+                    current_keys.push(id.to_owned());
+                    current_keys.push(format!("@{id}"));
+                    if let Some(name) = fields.next().filter(|name| valid_resource_name(name)) {
+                        current_keys.extend(resource_name_keys(name));
+                    }
+                }
+                current_is_requested = current_keys.iter().any(|key| missing.contains(key));
+                continue;
+            }
+            if !current_is_requested {
+                continue;
+            }
+            let Some(value) = parse_resource_value(trimmed) else {
+                continue;
+            };
+            for key in &current_keys {
+                if missing.contains(key) {
+                    resources
+                        .entry(key.clone())
+                        .or_insert_with(|| value.clone());
+                }
+            }
+            if value.starts_with('@') && valid_resource_reference(&value) {
+                pending.push(value);
+            }
+            current_is_requested = false;
+            found_all = missing.iter().all(|key| {
+                let normalized = key.strip_prefix('@').unwrap_or(key);
+                resources.contains_key(key) || resources.contains_key(normalized)
+            });
+            if found_all {
+                break;
+            }
+        }
+        if pending.iter().all(|key| {
+            let normalized = key.strip_prefix('@').unwrap_or(key);
+            resources.contains_key(key) || resources.contains_key(normalized)
+        }) {
+            return Ok(resources);
+        }
+        if !found_all && scanned < MAX_RESOURCE_TABLE_ENTRIES {
+            // A complete bounded dump did not contain one or more referenced
+            // resources. Preserve the absence; rendering will report the icon
+            // as unsupported instead of claiming a successful extraction.
+            return Ok(resources);
+        }
+    }
+    Ok(resources)
+}
+
+fn vector_resource_references(tree: &str) -> Vec<String> {
+    tree.lines()
+        .filter_map(|line| {
+            let (name, value) = parse_android_attribute(line.trim_start())?;
+            if !matches!(name, "fillColor" | "strokeColor") {
+                return None;
+            }
+            let value = unquote_attribute(value);
+            valid_resource_reference(value).then(|| value.to_owned())
+        })
+        .take(64)
+        .collect()
+}
+
+fn is_framework_resource(reference: &str) -> bool {
+    let Some(reference) = reference.strip_prefix('@') else {
+        return false;
+    };
+    reference.starts_with("android:")
+        || (valid_resource_id(reference) && reference.starts_with("0x01"))
 }
 
 fn parse_resource_value(line: &str) -> Option<String> {
@@ -1374,9 +1732,27 @@ fn render_sanitized_svg(svg: &str) -> Option<RgbaImage> {
     RgbaImage::from_raw(MAX_ICON_DIMENSION, MAX_ICON_DIMENSION, data)
 }
 
+#[cfg(test)]
 fn read_signing_certificates(apk: &[u8]) -> Observation<Vec<SigningCertificateMetadata>> {
+    let Ok(staged) = StagedApk::create() else {
+        return Observation::Unknown;
+    };
+    if fs::write(staged.path(), apk).is_err() {
+        return Observation::Unknown;
+    }
+    read_signing_certificates_file(staged.path())
+}
+
+fn read_signing_certificates_file(path: &Path) -> Observation<Vec<SigningCertificateMetadata>> {
     let result = std::panic::catch_unwind(|| {
-        let archive = SignatureArchive::new(apk.to_vec()).ok()?;
+        let metadata = fs::symlink_metadata(path).ok()?;
+        if !metadata.file_type().is_file() || metadata.len() > MAX_APK_BYTES as u64 {
+            return None;
+        }
+        let archive = SignatureArchive::from_reader(File::open(path).ok()?).ok()?;
+        if !v1_signature_entries_bounded(&archive) {
+            return None;
+        }
         let mut signatures = archive.get_signatures_other().ok()?;
         if let Ok(Some(v1)) = archive.get_signature_v1() {
             signatures.push(v1);
@@ -1412,6 +1788,47 @@ fn read_signing_certificates(apk: &[u8]) -> Observation<Vec<SigningCertificateMe
         Ok(Some(certificates)) => Observation::Available(certificates),
         _ => Observation::Unknown,
     }
+}
+
+fn v1_signature_entries_bounded(archive: &SignatureArchive) -> bool {
+    let mut count = 0usize;
+    let mut total = 0usize;
+    for name in archive.namelist().filter(|name| {
+        name.strip_prefix("META-INF/").is_some_and(|rest| {
+            !rest.contains('/')
+                && (rest.ends_with(".RSA") || rest.ends_with(".DSA") || rest.ends_with(".EC"))
+        })
+    }) {
+        let stem = &name[..name.rfind('.').unwrap_or(name.len())];
+        if !archive.contains(&format!("{stem}.SF")) {
+            continue;
+        }
+        count += 1;
+        if count > MAX_CERTIFICATES {
+            return false;
+        }
+        let Some(info) = archive.entry_info(name) else {
+            return false;
+        };
+        let Ok(uncompressed) = usize::try_from(info.uncompressed_size) else {
+            return false;
+        };
+        let Ok(compressed) = usize::try_from(info.compressed_size) else {
+            return false;
+        };
+        if uncompressed > MAX_V1_SIGNATURE_ENTRY_BYTES || compressed > MAX_V1_SIGNATURE_ENTRY_BYTES
+        {
+            return false;
+        }
+        let Some(next_total) = total.checked_add(uncompressed) else {
+            return false;
+        };
+        total = next_total;
+        if total > MAX_V1_SIGNATURE_TOTAL_BYTES {
+            return false;
+        }
+    }
+    true
 }
 
 fn run_aapt2(
@@ -1539,6 +1956,7 @@ fn terminate(child: &mut Child) -> Result<(), ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn aapt2_dump_options_precede_the_apk_and_resource_values_are_default() {
@@ -1831,6 +2249,141 @@ application-icon-xxxhdpi:'res/mipmap-xxxhdpi/icon.webp'
     }
 
     #[test]
+    fn selective_resource_lookup_stops_before_unrelated_chrome_scale_rows() {
+        let mut dump = String::new();
+        for entry in 1..=22_926 {
+            if entry == 13_835 {
+                dump.push_str(
+                    "resource 0x7f09089d com.example:drawable/icon_background\n () (file) \"res/drawable/background.webp\"\n",
+                );
+            } else if entry == 15_166 {
+                dump.push_str(
+                    "resource 0x7f110002 com.example:drawable/icon_foreground\n () (file) \"res/drawable/foreground.webp\"\n",
+                );
+            } else {
+                dump.push_str(&format!("resource 0x7f000000 drawable/unrelated_{entry}\n"));
+            }
+        }
+        let requested = vec!["@0x7f09089d".into(), "@0x7f110002".into()];
+        let resources = parse_requested_resource_values(&dump, &requested)
+            .expect("requested entries are before the established scan cap");
+        assert_eq!(resources.len(), 2);
+        assert_eq!(
+            resolve_resource_value("@0x7f09089d", &resources),
+            "res/drawable/background.webp"
+        );
+        assert_eq!(
+            resolve_resource_value("@0x7f110002", &resources),
+            "res/drawable/foreground.webp"
+        );
+    }
+
+    #[test]
+    fn selective_resource_lookup_reports_a_target_beyond_the_existing_scan_cap() {
+        let mut dump = (1..=22_926)
+            .map(|entry| format!("resource 0x7f000000 drawable/unrelated_{entry}\n"))
+            .collect::<String>();
+        dump.push_str(
+            "resource 0x7f09089d com.example:drawable/late_icon\n () (file) \"res/drawable/icon.webp\"\n",
+        );
+        let error = parse_requested_resource_values(&dump, &["@0x7f09089d".into()])
+            .expect_err("the lookup must stop at the original 20,000 row bound");
+        assert_eq!(error.observed, MAX_RESOURCE_TABLE_ENTRIES + 1);
+        assert_eq!(error.limit, MAX_RESOURCE_TABLE_ENTRIES);
+    }
+
+    #[test]
+    fn framework_resource_references_are_reported_separately_from_package_resources() {
+        assert!(is_framework_resource("@0x0106000b"));
+        assert!(is_framework_resource("@android:color/white"));
+        assert!(!is_framework_resource("@0x7f110002"));
+        assert!(!is_framework_resource("@drawable/icon_foreground"));
+    }
+
+    #[test]
+    fn icon_specific_read_and_format_failures_do_not_discard_other_metadata() {
+        for (error_code, expected_warning) in [
+            (
+                DeviceErrorCode::ApkNotAccessible,
+                ApplicationMetadataWarningCode::IconAssetUnavailable,
+            ),
+            (
+                DeviceErrorCode::ApkMalformed,
+                ApplicationMetadataWarningCode::IconResourceFormatUnsupported,
+            ),
+            (
+                DeviceErrorCode::BuildToolFailed,
+                ApplicationMetadataWarningCode::IconResourceFormatUnsupported,
+            ),
+        ] {
+            let IconReadError::Warning { code, .. } =
+                IconReadError::from(DeviceError::new(error_code))
+            else {
+                panic!("icon-scoped failure should preserve other metadata");
+            };
+            assert_eq!(code, expected_warning);
+        }
+        assert!(matches!(
+            IconReadError::from(DeviceError::new(DeviceErrorCode::Cancelled)),
+            IconReadError::Device(DeviceError {
+                code: DeviceErrorCode::Cancelled,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn staged_apk_zip_validation_and_icon_reads_are_file_backed() {
+        let icon = make_png(3, 3, Rgba([1, 2, 3, 255]));
+        let apk = make_zip(&[("res/drawable/icon.png", &icon)]);
+        let staged = StagedApk::create().expect("private temporary stage");
+        fs::write(staged.path(), &apk).expect("write fixture to stage");
+        validate_zip_index_file(staged.path()).expect("valid file-backed ZIP index");
+        assert_eq!(
+            read_zip_entry_file(staged.path(), "res/drawable/icon.png").unwrap(),
+            icon
+        );
+        let path = staged.path().to_owned();
+        drop(staged);
+        assert!(!path.exists(), "staged APK is removed when its owner drops");
+    }
+
+    #[test]
+    fn staged_apk_is_removed_after_success_failure_and_cancellation() {
+        for (outcome, expected_error) in [
+            ("success", None),
+            ("failure", Some(DeviceErrorCode::ApkMalformed)),
+            ("cancelled", Some(DeviceErrorCode::Cancelled)),
+        ] {
+            let mut stage_path = None;
+            let cancellation = CancellationToken::new();
+            if outcome == "cancelled" {
+                cancellation.cancel();
+            }
+            let result = (|| {
+                let staged = StagedApk::create()?;
+                stage_path = Some(staged.path().to_owned());
+                fs::write(staged.path(), b"short-lived test artifact")
+                    .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+                if cancellation.is_cancelled() {
+                    return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+                }
+                if outcome == "failure" {
+                    return Err(DeviceError::new(DeviceErrorCode::ApkMalformed));
+                }
+                Ok(())
+            })();
+            assert_eq!(result.err().map(|error| error.code), expected_error);
+            assert!(
+                !stage_path
+                    .expect("stage created before operation outcome")
+                    .exists(),
+                "temporary APK stage must be removed after {outcome}"
+            );
+        }
+    }
+
+    #[test]
     fn vector_drawable_is_rendered_from_allowlisted_paths_into_a_bounded_png_thumbnail() {
         let tree = "E: vector (line=1)\n A: android:viewportWidth(0x010103e2)=24.000000\n A: android:viewportHeight(0x010103e3)=24.000000\n E: path (line=2)\n  A: android:pathData(0x01010405)=M 2,2 L 22,2 L 22,22 L 2,22 Z\n  A: android:fillColor(0x010101a5)=#ffff0000\n";
         let rendered = render_vector(tree, &HashMap::new()).expect("valid vector paths");
@@ -1879,5 +2432,14 @@ application-icon-xxxhdpi:'res/mipmap-xxxhdpi/icon.webp'
             .analyze_apk(b"invalid", "com.example.app", &cancellation)
             .expect_err("cancellation takes priority");
         assert_eq!(error.code, DeviceErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn bounded_apk_size_covers_measured_chrome_base_without_unbounded_growth() {
+        const GALAXY_A71_CHROME_BASE_APK_BYTES: usize = 230_592_792;
+        const {
+            assert!(GALAXY_A71_CHROME_BASE_APK_BYTES <= MAX_APK_BYTES);
+        }
+        assert_eq!(MAX_APK_BYTES, 256 * 1024 * 1024);
     }
 }

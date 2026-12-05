@@ -9,13 +9,22 @@ use sairtrace_adb::AdbDeviceService;
 use sairtrace_core::application::{
     AndroidUser, AndroidUserId, AndroidUserKind, ApplicationApkMetadata, ApplicationEnabledState,
     ApplicationIconState, ApplicationInventory, ApplicationInventoryService, ApplicationKind,
-    ApplicationLabelState, ApplicationMetadataService, ApplicationUsersSnapshot,
-    InstalledApplication, InventoryCompleteness, InventoryIssue, LauncherVisibility, Observation,
+    ApplicationLabelState, ApplicationMetadataService, ApplicationMetadataWarning,
+    ApplicationMetadataWarningCode, ApplicationUsersSnapshot, InstalledApplication,
+    InventoryCompleteness, InventoryIssue, LauncherVisibility, Observation,
 };
 use sairtrace_core::device::{
     AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
-    DeviceService, DeviceSnapshot, DeviceState, DeviceSummary, DeviceTransport, MetadataField,
-    MetadataUnavailableReason,
+    DeviceOperationKind, DeviceOutputStream, DeviceService, DeviceSnapshot, DeviceState,
+    DeviceSummary, DeviceTransport, MetadataField, MetadataUnavailableReason,
+};
+use sairtrace_core::permission::{
+    AppOpsMode, ApplicationAppOp, ApplicationPermission, ApplicationPermissionReport,
+    ApplicationPermissionService, PermissionEvidence, PermissionEvidenceScope,
+    PermissionEvidenceSource, PermissionGrantState, PermissionIssue, PermissionProbeDiagnostic,
+    PermissionProbeOperation, PermissionProbeOutcome, PermissionReportCompleteness,
+    PermissionReportLimitation, PermissionRequestState, SpecialAccessKind,
+    SpecialAccessObservation, SpecialAccessState,
 };
 use serde::Serialize;
 use tauri::{State, async_runtime};
@@ -31,7 +40,8 @@ pub fn run() {
             read_selected_device_metadata,
             list_application_users,
             read_application_inventory,
-            read_application_metadata
+            read_application_metadata,
+            read_application_permissions
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the SairTrace desktop shell");
@@ -234,11 +244,39 @@ async fn read_application_metadata(
     Ok(metadata.into())
 }
 
+#[tauri::command]
+async fn read_application_permissions(
+    state: State<'_, AppState>,
+    operation_id: String,
+    user_id: u32,
+    package_id: String,
+) -> Result<ApplicationPermissionReportDto, UiError> {
+    let report = run_device_operation(&state, operation_id, move |devices, cancellation| {
+        devices.read_application_permissions(
+            AndroidUserId::from_raw(user_id),
+            &package_id,
+            &cancellation,
+        )
+    })
+    .await?;
+    Ok(report.into())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiError {
     code: &'static str,
     message: &'static str,
+    diagnostic: Option<DeviceDiagnosticDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceDiagnosticDto {
+    operation: &'static str,
+    output_stream: &'static str,
+    observed_bytes: usize,
+    limit_bytes: usize,
 }
 
 impl UiError {
@@ -246,6 +284,7 @@ impl UiError {
         Self {
             code: "internal",
             message: "The device request could not be completed due to an internal error.",
+            diagnostic: None,
         }
     }
 }
@@ -260,6 +299,7 @@ impl From<DeviceError> for UiError {
             DeviceErrorCode::Cancelled => "cancelled",
             DeviceErrorCode::OutputLimitExceeded => "outputLimitExceeded",
             DeviceErrorCode::MalformedResponse => "malformedResponse",
+            DeviceErrorCode::UnsupportedResponseFormat => "unsupportedResponseFormat",
             DeviceErrorCode::TooManyDevices => "tooManyDevices",
             DeviceErrorCode::TooManyUsers => "tooManyUsers",
             DeviceErrorCode::NoSuchDevice => "noSuchDevice",
@@ -286,7 +326,42 @@ impl From<DeviceError> for UiError {
         Self {
             code,
             message: error.safe_message(),
+            diagnostic: match (
+                error.operation,
+                error.output_stream,
+                error.observed_bytes,
+                error.limit_bytes,
+            ) {
+                (Some(operation), Some(output_stream), Some(observed_bytes), Some(limit_bytes)) => {
+                    Some(DeviceDiagnosticDto {
+                        operation: operation_label(operation),
+                        output_stream: match output_stream {
+                            DeviceOutputStream::Stdout => "stdout",
+                            DeviceOutputStream::Stderr => "stderr",
+                        },
+                        observed_bytes,
+                        limit_bytes,
+                    })
+                }
+                _ => None,
+            },
         }
+    }
+}
+
+fn operation_label(operation: DeviceOperationKind) -> &'static str {
+    match operation {
+        DeviceOperationKind::ListUsers => "listUsers",
+        DeviceOperationKind::ListPackages => "listPackages",
+        DeviceOperationKind::DumpPackages => "dumpPackages",
+        DeviceOperationKind::QueryLaunchers => "queryLaunchers",
+        DeviceOperationKind::ResolveApkPaths => "resolveApkPaths",
+        DeviceOperationKind::ReadApk => "readApk",
+        DeviceOperationKind::DumpApplicationPermissions => "dumpApplicationPermissions",
+        DeviceOperationKind::ReadApplicationAppOps => "readApplicationAppOps",
+        DeviceOperationKind::ReadSecureSetting => "readSecureSetting",
+        DeviceOperationKind::DumpDevicePolicy => "dumpDevicePolicy",
+        DeviceOperationKind::DumpDeviceIdle => "dumpDeviceIdle",
     }
 }
 
@@ -505,6 +580,14 @@ struct SigningCertificateMetadataDto {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ApplicationMetadataWarningDto {
+    code: &'static str,
+    observed: Option<u64>,
+    limit: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ApplicationApkMetadataDto {
     device_id: u64,
     session_revision: u64,
@@ -515,6 +598,7 @@ struct ApplicationApkMetadataDto {
     icon: ApplicationIconMetadataDto,
     manifest: ApplicationManifestMetadataDto,
     signing_certificates: ObservationDto<Vec<SigningCertificateMetadataDto>>,
+    warnings: Vec<ApplicationMetadataWarningDto>,
 }
 
 impl<T> From<Observation<T>> for ObservationDto<T> {
@@ -682,6 +766,341 @@ impl From<ApplicationApkMetadata> for ApplicationApkMetadataDto {
                     })
                     .collect()
             }),
+            warnings: metadata
+                .warnings
+                .into_iter()
+                .map(
+                    |warning: ApplicationMetadataWarning| ApplicationMetadataWarningDto {
+                        code: match warning.code {
+                            ApplicationMetadataWarningCode::IconResourceOutputLimit => {
+                                "iconResourceOutputLimit"
+                            }
+                            ApplicationMetadataWarningCode::IconResourceScanLimit => {
+                                "iconResourceScanLimit"
+                            }
+                            ApplicationMetadataWarningCode::IconAssetLimit => "iconAssetLimit",
+                            ApplicationMetadataWarningCode::IconFrameworkResourceUnavailable => {
+                                "iconFrameworkResourceUnavailable"
+                            }
+                            ApplicationMetadataWarningCode::IconResourceFormatUnsupported => {
+                                "iconResourceFormatUnsupported"
+                            }
+                            ApplicationMetadataWarningCode::IconAssetUnavailable => {
+                                "iconAssetUnavailable"
+                            }
+                        },
+                        observed: warning.observed,
+                        limit: warning.limit,
+                    },
+                )
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationPermissionReportDto {
+    device_id: u64,
+    session_revision: u64,
+    user_id: u32,
+    package_id: String,
+    permissions: ObservationDto<Vec<ApplicationPermissionDto>>,
+    app_ops: ObservationDto<Vec<ApplicationAppOpDto>>,
+    special_access: Vec<SpecialAccessObservationDto>,
+    completeness: &'static str,
+    issues: Vec<&'static str>,
+    diagnostics: Vec<PermissionProbeDiagnosticDto>,
+    limitations: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionProbeDiagnosticDto {
+    operation: &'static str,
+    outcome: &'static str,
+    response_bytes: Option<usize>,
+    max_output_bytes: usize,
+    malformed_rows: usize,
+    ambiguous_rows: usize,
+}
+
+impl From<PermissionProbeDiagnostic> for PermissionProbeDiagnosticDto {
+    fn from(diagnostic: PermissionProbeDiagnostic) -> Self {
+        Self {
+            operation: permission_probe_operation_name(diagnostic.operation),
+            outcome: permission_probe_outcome_name(diagnostic.outcome),
+            response_bytes: diagnostic.response_bytes,
+            max_output_bytes: diagnostic.max_output_bytes,
+            malformed_rows: diagnostic.malformed_rows,
+            ambiguous_rows: diagnostic.ambiguous_rows,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationPermissionDto {
+    identifier: String,
+    request_state: &'static str,
+    grant_state: &'static str,
+    evidence: Vec<PermissionEvidenceDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationAppOpDto {
+    identifier: String,
+    mode: &'static str,
+    scope: &'static str,
+    evidence: PermissionEvidenceDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionEvidenceDto {
+    source: &'static str,
+    scope: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpecialAccessObservationDto {
+    kind: &'static str,
+    declared: ObservationDto<bool>,
+    state: ObservationDto<&'static str>,
+    app_op: ObservationDto<&'static str>,
+    declared_components: ObservationDto<Vec<String>>,
+    active_components: ObservationDto<Vec<String>>,
+    evidence: Vec<PermissionEvidenceDto>,
+}
+
+impl From<ApplicationPermissionReport> for ApplicationPermissionReportDto {
+    fn from(report: ApplicationPermissionReport) -> Self {
+        Self {
+            device_id: report.device_id.raw(),
+            session_revision: report.session_revision,
+            user_id: report.user_id.raw(),
+            package_id: report.package_id,
+            permissions: map_observation(report.permissions, |permissions| {
+                permissions.into_iter().map(Into::into).collect()
+            }),
+            app_ops: map_observation(report.app_ops, |operations| {
+                operations.into_iter().map(Into::into).collect()
+            }),
+            special_access: report.special_access.into_iter().map(Into::into).collect(),
+            completeness: match report.completeness {
+                PermissionReportCompleteness::Complete => "complete",
+                PermissionReportCompleteness::Partial => "partial",
+            },
+            issues: report
+                .issues
+                .into_iter()
+                .map(permission_issue_name)
+                .collect(),
+            diagnostics: report.diagnostics.into_iter().map(Into::into).collect(),
+            limitations: report
+                .limitations
+                .into_iter()
+                .map(permission_limitation_name)
+                .collect(),
+        }
+    }
+}
+
+impl From<ApplicationPermission> for ApplicationPermissionDto {
+    fn from(permission: ApplicationPermission) -> Self {
+        Self {
+            identifier: permission.identifier,
+            request_state: match permission.request_state {
+                PermissionRequestState::Requested => "requested",
+                PermissionRequestState::NotRequested => "notRequested",
+                PermissionRequestState::Unavailable => "unavailable",
+                PermissionRequestState::Unsupported => "unsupported",
+                PermissionRequestState::Unknown => "unknown",
+            },
+            grant_state: match permission.grant_state {
+                PermissionGrantState::Granted => "granted",
+                PermissionGrantState::Denied => "denied",
+                PermissionGrantState::NotApplicable => "notApplicable",
+                PermissionGrantState::Unavailable => "unavailable",
+                PermissionGrantState::Unsupported => "unsupported",
+                PermissionGrantState::Unknown => "unknown",
+            },
+            evidence: permission.evidence.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<ApplicationAppOp> for ApplicationAppOpDto {
+    fn from(operation: ApplicationAppOp) -> Self {
+        Self {
+            identifier: operation.identifier,
+            mode: app_ops_mode_name(operation.mode),
+            scope: evidence_scope_name(operation.scope),
+            evidence: operation.evidence.into(),
+        }
+    }
+}
+
+impl From<PermissionEvidence> for PermissionEvidenceDto {
+    fn from(evidence: PermissionEvidence) -> Self {
+        Self {
+            source: evidence_source_name(evidence.source),
+            scope: evidence_scope_name(evidence.scope),
+        }
+    }
+}
+
+impl From<SpecialAccessObservation> for SpecialAccessObservationDto {
+    fn from(access: SpecialAccessObservation) -> Self {
+        Self {
+            kind: match access.kind {
+                SpecialAccessKind::Overlay => "overlay",
+                SpecialAccessKind::Accessibility => "accessibility",
+                SpecialAccessKind::DeviceAdministrator => "deviceAdministrator",
+                SpecialAccessKind::NotificationListener => "notificationListener",
+                SpecialAccessKind::UsageAccess => "usageAccess",
+                SpecialAccessKind::UnknownApplicationInstall => "unknownApplicationInstall",
+                SpecialAccessKind::Vpn => "vpn",
+                SpecialAccessKind::BatteryOptimizationExemption => "batteryOptimizationExemption",
+            },
+            declared: access.declared.into(),
+            state: map_observation(access.state, special_access_state_name),
+            app_op: map_observation(access.app_op, app_ops_mode_name),
+            declared_components: access.declared_components.into(),
+            active_components: access.active_components.into(),
+            evidence: access.evidence.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+fn app_ops_mode_name(mode: AppOpsMode) -> &'static str {
+    match mode {
+        AppOpsMode::Allowed => "allowed",
+        AppOpsMode::Ignored => "ignored",
+        AppOpsMode::Errored => "errored",
+        AppOpsMode::Default => "default",
+        AppOpsMode::Foreground => "foreground",
+        AppOpsMode::Ask => "ask",
+        AppOpsMode::Unknown => "unknown",
+    }
+}
+
+fn special_access_state_name(state: SpecialAccessState) -> &'static str {
+    match state {
+        SpecialAccessState::Enabled => "enabled",
+        SpecialAccessState::NotEnabled => "notEnabled",
+        SpecialAccessState::Denied => "denied",
+        SpecialAccessState::ForegroundOnly => "foregroundOnly",
+        SpecialAccessState::DefaultMode => "defaultMode",
+        SpecialAccessState::Configured => "configured",
+        SpecialAccessState::NotConfigured => "notConfigured",
+        SpecialAccessState::Exempt => "exempt",
+        SpecialAccessState::NotExempt => "notExempt",
+    }
+}
+
+fn evidence_source_name(source: PermissionEvidenceSource) -> &'static str {
+    match source {
+        PermissionEvidenceSource::PackageManagerPackageDump => "packageManagerPackageDump",
+        PermissionEvidenceSource::PackageManagerRequestedPermissions => {
+            "packageManagerRequestedPermissions"
+        }
+        PermissionEvidenceSource::PackageManagerInstallPermissions => {
+            "packageManagerInstallPermissions"
+        }
+        PermissionEvidenceSource::PackageManagerRuntimePermissions => {
+            "packageManagerRuntimePermissions"
+        }
+        PermissionEvidenceSource::AppOpsShell => "appOpsShell",
+        PermissionEvidenceSource::AccessibilitySettings => "accessibilitySettings",
+        PermissionEvidenceSource::NotificationListenerSettings => "notificationListenerSettings",
+        PermissionEvidenceSource::AlwaysOnVpnSettings => "alwaysOnVpnSettings",
+        PermissionEvidenceSource::DevicePolicyManager => "devicePolicyManager",
+        PermissionEvidenceSource::DeviceIdleController => "deviceIdleController",
+    }
+}
+
+fn evidence_scope_name(scope: PermissionEvidenceScope) -> &'static str {
+    match scope {
+        PermissionEvidenceScope::Package => "package",
+        PermissionEvidenceScope::SelectedProfile => "selectedProfile",
+        PermissionEvidenceScope::ApplicationUid => "applicationUid",
+        PermissionEvidenceScope::DeviceWide => "deviceWide",
+    }
+}
+
+fn permission_issue_name(issue: PermissionIssue) -> &'static str {
+    match issue {
+        PermissionIssue::PackagePermissionDataUnavailable => "packagePermissionDataUnavailable",
+        PermissionIssue::PackagePermissionDataMalformed => "packagePermissionDataMalformed",
+        PermissionIssue::RuntimePermissionDataUnavailable => "runtimePermissionDataUnavailable",
+        PermissionIssue::AppOpsUnavailable => "appOpsUnavailable",
+        PermissionIssue::AppOpsMalformed => "appOpsMalformed",
+        PermissionIssue::AppOpsAmbiguousRows => "appOpsAmbiguousRows",
+        PermissionIssue::AppOpsUnsupported => "appOpsUnsupported",
+        PermissionIssue::AccessibilitySettingsUnavailable => "accessibilitySettingsUnavailable",
+        PermissionIssue::AccessibilitySettingsMalformed => "accessibilitySettingsMalformed",
+        PermissionIssue::NotificationListenerSettingsUnavailable => {
+            "notificationListenerSettingsUnavailable"
+        }
+        PermissionIssue::NotificationListenerSettingsMalformed => {
+            "notificationListenerSettingsMalformed"
+        }
+        PermissionIssue::AlwaysOnVpnSettingUnavailable => "alwaysOnVpnSettingUnavailable",
+        PermissionIssue::AlwaysOnVpnSettingMalformed => "alwaysOnVpnSettingMalformed",
+        PermissionIssue::DevicePolicyDataUnavailable => "devicePolicyDataUnavailable",
+        PermissionIssue::DevicePolicyDataMalformed => "devicePolicyDataMalformed",
+        PermissionIssue::BatteryOptimizationDataUnavailable => "batteryOptimizationDataUnavailable",
+        PermissionIssue::BatteryOptimizationDataMalformed => "batteryOptimizationDataMalformed",
+        PermissionIssue::PlatformOutputUnsupported => "platformOutputUnsupported",
+        PermissionIssue::ResponseFormatUnsupported => "responseFormatUnsupported",
+        PermissionIssue::ProbeTimedOut => "probeTimedOut",
+        PermissionIssue::ResponseLimitReached => "responseLimitReached",
+    }
+}
+
+fn permission_probe_operation_name(operation: PermissionProbeOperation) -> &'static str {
+    match operation {
+        PermissionProbeOperation::PackagePermissionDump => "packagePermissionDump",
+        PermissionProbeOperation::AppOpsQuery => "appOpsQuery",
+        PermissionProbeOperation::AccessibilitySetting => "accessibilitySetting",
+        PermissionProbeOperation::NotificationListenerSetting => "notificationListenerSetting",
+        PermissionProbeOperation::DevicePolicyDump => "devicePolicyDump",
+        PermissionProbeOperation::AlwaysOnVpnSetting => "alwaysOnVpnSetting",
+        PermissionProbeOperation::DeviceIdleDump => "deviceIdleDump",
+    }
+}
+
+fn permission_probe_outcome_name(outcome: PermissionProbeOutcome) -> &'static str {
+    match outcome {
+        PermissionProbeOutcome::Available => "available",
+        PermissionProbeOutcome::PartiallyParsed => "partiallyParsed",
+        PermissionProbeOutcome::Unavailable => "unavailable",
+        PermissionProbeOutcome::Unsupported => "unsupported",
+        PermissionProbeOutcome::UnsupportedFormat => "unsupportedFormat",
+        PermissionProbeOutcome::Malformed => "malformed",
+        PermissionProbeOutcome::ResponseLimitExceeded => "responseLimitExceeded",
+        PermissionProbeOutcome::ResultLimitExceeded => "resultLimitExceeded",
+        PermissionProbeOutcome::TimedOut => "timedOut",
+    }
+}
+
+fn permission_limitation_name(limitation: PermissionReportLimitation) -> &'static str {
+    match limitation {
+        PermissionReportLimitation::AndroidTextOutputVariesByVersionAndOem => {
+            "androidTextOutputVariesByVersionAndOem"
+        }
+        PermissionReportLimitation::SpecialServiceDeclarationMayBeUnobservable => {
+            "specialServiceDeclarationMayBeUnobservable"
+        }
+        PermissionReportLimitation::AppOpsMayBeSharedByUid => "appOpsMayBeSharedByUid",
+        PermissionReportLimitation::BatteryOptimizationListIsDeviceWide => {
+            "batteryOptimizationListIsDeviceWide"
+        }
+        PermissionReportLimitation::AlwaysOnVpnConfigurationDoesNotProveActiveTunnel => {
+            "alwaysOnVpnConfigurationDoesNotProveActiveTunnel"
         }
     }
 }

@@ -12,6 +12,8 @@ A guided journey: connect and authorize device → choose device/profile → rea
 
 Core: app inventory, missing/blank labels and icons, launcher visibility, application identity and source, permission and special-access review, explainable suspicious indicators, best-effort activity tracing, safe stop/disable/re-enable/uninstall where supported, local operation history. Advanced: APK metadata and signatures, deeper static analysis and optional reputation checks. Debloating is secondary and must not introduce system-package deletion in the initial release.
 
+Phase 5 implements permission and special-access review as a read-only evidence view tied to the selected application, Android profile and device session. It explains declared permissions separately from reported grants, AppOps modes and enabled/configured access. The view does not score risk or offer device-changing actions.
+
 Non-goals: guaranteed malware verdicts, live interception of private content, rooting, privilege escalation, stealth monitoring, remote fleet management, mandatory login, backend server, automatic app removal, full app-data backup or universal recovery.
 
 ## Decision register (2026-12-03)

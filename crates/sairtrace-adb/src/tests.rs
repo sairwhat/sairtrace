@@ -12,18 +12,19 @@ use sairtrace_core::{
         AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceService, DeviceState,
         DeviceTransport, MetadataField, MetadataUnavailableReason,
     },
+    permission::ApplicationPermissionService,
 };
 
 use crate::{
     discovery::SdkRoot,
-    process::{AdbOperation, ProcessExecutor, ProcessOutput},
+    process::{AdbOperation, ProcessExecutor, ProcessOutput, SecureSettingKey},
     service::{AdbDeviceService, ApkInspector},
 };
 use sairtrace_apk::{ApkAnalysis, ApkAnalyzer};
 use sairtrace_core::application::{
     ApplicationIconMetadata, ApplicationIconState, ApplicationLabelState,
-    ApplicationManifestMetadata, ApplicationMetadataService, LocalizedApplicationLabel,
-    Observation,
+    ApplicationManifestMetadata, ApplicationMetadataService, ApplicationMetadataWarning,
+    ApplicationMetadataWarningCode, LocalizedApplicationLabel, Observation,
 };
 
 #[derive(Clone)]
@@ -70,6 +71,31 @@ enum RecordedOperation {
         transport_id: String,
         path: String,
     },
+    DumpApplicationPermissions {
+        serial: String,
+        transport_id: String,
+        package_id: String,
+    },
+    ReadApplicationAppOps {
+        serial: String,
+        transport_id: String,
+        user_id: u32,
+        package_id: String,
+    },
+    ReadSecureSetting {
+        serial: String,
+        transport_id: String,
+        user_id: u32,
+        key: SecureSettingKey,
+    },
+    DumpDevicePolicy {
+        serial: String,
+        transport_id: String,
+    },
+    DumpDeviceIdle {
+        serial: String,
+        transport_id: String,
+    },
 }
 
 #[derive(Default)]
@@ -81,9 +107,9 @@ struct FakeExecutor {
 struct FakeApkInspector;
 
 impl ApkInspector for FakeApkInspector {
-    fn analyze_apk(
+    fn analyze_apk_file(
         &self,
-        _apk: &[u8],
+        _apk_path: &Path,
         expected_package_id: &str,
         cancellation: &CancellationToken,
     ) -> Result<ApkAnalysis, DeviceError> {
@@ -104,7 +130,7 @@ impl ApkInspector for FakeApkInspector {
                 },
             ],
             icon: ApplicationIconMetadata {
-                state: ApplicationIconState::Missing,
+                state: ApplicationIconState::Unavailable,
                 adaptive: false,
                 data_url: None,
             },
@@ -117,6 +143,11 @@ impl ApkInspector for FakeApkInspector {
                 split_names: Vec::new(),
             },
             signing_certificates: Observation::Unavailable,
+            warnings: vec![ApplicationMetadataWarning {
+                code: ApplicationMetadataWarningCode::IconFrameworkResourceUnavailable,
+                observed: None,
+                limit: None,
+            }],
         })
     }
 }
@@ -209,6 +240,51 @@ impl ProcessExecutor for FakeExecutor {
                 transport_id: transport_id.to_owned(),
                 path: path.to_owned(),
             },
+            AdbOperation::DumpApplicationPermissions {
+                serial,
+                transport_id,
+                package_id,
+            } => RecordedOperation::DumpApplicationPermissions {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+                package_id: package_id.to_owned(),
+            },
+            AdbOperation::ReadApplicationAppOps {
+                serial,
+                transport_id,
+                user_id,
+                package_id,
+            } => RecordedOperation::ReadApplicationAppOps {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+                user_id,
+                package_id: package_id.to_owned(),
+            },
+            AdbOperation::ReadSecureSetting {
+                serial,
+                transport_id,
+                user_id,
+                key,
+            } => RecordedOperation::ReadSecureSetting {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+                user_id,
+                key,
+            },
+            AdbOperation::DumpDevicePolicy {
+                serial,
+                transport_id,
+            } => RecordedOperation::DumpDevicePolicy {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+            },
+            AdbOperation::DumpDeviceIdle {
+                serial,
+                transport_id,
+            } => RecordedOperation::DumpDeviceIdle {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+            },
         };
         self.operations
             .lock()
@@ -221,8 +297,12 @@ impl ProcessExecutor for FakeExecutor {
             .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
             .pop_front()
             .ok_or_else(|| DeviceError::new(DeviceErrorCode::Internal))?;
+        if reply.stdout.len() > operation.max_output_bytes() {
+            return Err(DeviceError::new(DeviceErrorCode::OutputLimitExceeded));
+        }
         Ok(ProcessOutput {
             stdout: reply.stdout,
+            stderr: Vec::new(),
             success: reply.success,
         })
     }
@@ -822,6 +902,418 @@ fn application_inventory_is_batched_per_user_and_pinned_to_selected_session() {
 }
 
 #[test]
+fn permission_report_binds_package_user_session_and_keeps_special_access_sources_separate() {
+    use sairtrace_core::permission::{
+        AppOpsMode, PermissionEvidenceScope, PermissionGrantState, PermissionProbeOperation,
+        PermissionProbeOutcome, PermissionReportCompleteness, PermissionRequestState,
+        SpecialAccessKind, SpecialAccessState,
+    };
+
+    let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let mut replies = metadata_inventory_replies(&present);
+    let sanitized_duplicate_appops = format!(
+        "Uid mode: SYSTEM_ALERT_WINDOW: allow\nGET_USAGE_STATS: ignore\nREQUEST_INSTALL_PACKAGES: default\nREAD_CONTACTS: allow\n{}",
+        include_str!("../tests/fixtures/oneui-android13-appops-duplicates.txt")
+            .lines()
+            .skip(3)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let sanitized_duplicate_appops = format!(
+        "{sanitized_duplicate_appops}\nsynthetic malformed row\nanother synthetic malformed row\n"
+    );
+    let mut oversized_package_dump = String::from(
+        "Package [com.example.tool] (abc):\n  requested permissions:\n    android.permission.INTERNET\n  User 0: installed=true\n    runtime permissions:\n",
+    );
+    let synthetic_tail_bytes =
+        (4usize * 1024 * 1024 + 1).saturating_sub(oversized_package_dump.len());
+    oversized_package_dump.push_str("  future package-manager field: ");
+    oversized_package_dump.push_str(
+        &"x".repeat(synthetic_tail_bytes.saturating_sub("  future package-manager field: ".len())),
+    );
+    assert!(oversized_package_dump.len() > 4 * 1024 * 1024);
+    replies.extend([
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply(
+            "Package [com.example.tool] (abc):\n  requested permissions:\n    android.permission.SYSTEM_ALERT_WINDOW\n    android.permission.PACKAGE_USAGE_STATS\n    android.permission.REQUEST_INSTALL_PACKAGES\n    android.permission.READ_CONTACTS\n  install permissions:\n    android.permission.SYSTEM_ALERT_WINDOW: granted=true\n    android.permission.PACKAGE_USAGE_STATS: granted=true\n    android.permission.REQUEST_INSTALL_PACKAGES: granted=true\n  User 0: installed=true\n    runtime permissions:\n      android.permission.READ_CONTACTS: granted=false, flags=[ USER_SET ]\n  Service Resolver Table:\n    Non-Data Actions:\n      android.accessibilityservice.AccessibilityService:\n        123 com.example.tool/.ReaderService filter 456 permission android.permission.BIND_ACCESSIBILITY_SERVICE\n      android.service.notification.NotificationListenerService:\n        123 com.example.tool/.ListenerService filter 456 permission android.permission.BIND_NOTIFICATION_LISTENER_SERVICE\n      android.net.VpnService:\n        123 com.example.tool/.VpnService filter 456 permission android.permission.BIND_VPN_SERVICE\n  Receiver Resolver Table:\n    Non-Data Actions:\n      android.app.action.DEVICE_ADMIN_ENABLED:\n        123 com.example.tool/.AdminReceiver filter 456\n",
+        ),
+        reply(
+            "Uid mode: SYSTEM_ALERT_WINDOW: allow\nGET_USAGE_STATS: ignore\nREQUEST_INSTALL_PACKAGES: default\nREAD_CONTACTS: allow\n",
+        ),
+        reply("com.example.tool/.ReaderService\n"),
+        reply("null\n"),
+        reply(
+            "  Enabled Device Admins (User 0, provisioningState: 0):\n      com.example.tool/.AdminReceiver:\n        uid=10123\n  Device Policy state:\n",
+        ),
+        reply("com.example.tool\n"),
+        reply(
+            "Whitelist system apps:\ncom.android.system\nWhitelist user apps:\ncom.example.tool\nWhitelist all app ids:\n1000\n",
+        ),
+        present.clone(),
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply(
+            "Package [com.example.tool] (abc):\n  requested permissions:\n    android.permission.SYSTEM_ALERT_WINDOW\n    android.permission.PACKAGE_USAGE_STATS\n    android.permission.REQUEST_INSTALL_PACKAGES\n    android.permission.READ_CONTACTS\n  install permissions:\n    android.permission.SYSTEM_ALERT_WINDOW: granted=true\n    android.permission.PACKAGE_USAGE_STATS: granted=true\n    android.permission.REQUEST_INSTALL_PACKAGES: granted=true\n  User 0: installed=true\n    runtime permissions:\n      android.permission.READ_CONTACTS: granted=false, flags=[ USER_SET ]\n  Service Resolver Table:\n    Non-Data Actions:\n      android.accessibilityservice.AccessibilityService:\n        123 com.example.tool/.ReaderService filter 456 permission android.permission.BIND_ACCESSIBILITY_SERVICE\n      android.service.notification.NotificationListenerService:\n        123 com.example.tool/.ListenerService filter 456 permission android.permission.BIND_NOTIFICATION_LISTENER_SERVICE\n      android.net.VpnService:\n        123 com.example.tool/.VpnService filter 456 permission android.permission.BIND_VPN_SERVICE\n  Receiver Resolver Table:\n    Non-Data Actions:\n      android.app.action.DEVICE_ADMIN_ENABLED:\n        123 com.example.tool/.AdminReceiver filter 456\n",
+        ),
+        reply(&sanitized_duplicate_appops),
+        present.clone(),
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply(&oversized_package_dump),
+        reply("Uid mode: SYSTEM_ALERT_WINDOW: allow\nGET_USAGE_STATS: ignore\nREQUEST_INSTALL_PACKAGES: default\nREAD_CONTACTS: allow\n"),
+        present.clone(),
+    ]);
+    let fixture = service_with(replies);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh device");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select authorized device");
+    fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("inventory establishes selected package identity");
+
+    let report = fixture
+        .service
+        .read_application_permissions(
+            AndroidUserId::from_raw(0),
+            "com.example.tool",
+            &CancellationToken::new(),
+        )
+        .expect("read-only package permission report");
+    let partial_report = fixture
+        .service
+        .read_application_permissions(
+            AndroidUserId::from_raw(0),
+            "com.example.tool",
+            &CancellationToken::new(),
+        )
+        .expect("second package read reuses fresh profile context");
+    let limited_report = fixture
+        .service
+        .read_application_permissions(
+            AndroidUserId::from_raw(0),
+            "com.example.tool",
+            &CancellationToken::new(),
+        )
+        .expect("one oversized section does not discard independent successful probes");
+    assert_eq!(report.device_id, snapshot.devices[0].id);
+    assert_eq!(report.session_revision, snapshot.revision);
+    assert_eq!(report.user_id, AndroidUserId::from_raw(0));
+    assert_eq!(report.package_id, "com.example.tool");
+    assert_eq!(report.completeness, PermissionReportCompleteness::Complete);
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.operation == PermissionProbeOperation::PackagePermissionDump
+            && diagnostic.outcome == PermissionProbeOutcome::Available
+            && diagnostic.response_bytes.is_some()
+    }));
+    assert_eq!(
+        partial_report.completeness,
+        PermissionReportCompleteness::Partial
+    );
+    assert!(
+        partial_report
+            .issues
+            .contains(&sairtrace_core::permission::PermissionIssue::AppOpsAmbiguousRows)
+    );
+    assert!(
+        partial_report
+            .issues
+            .contains(&sairtrace_core::permission::PermissionIssue::AppOpsMalformed)
+    );
+    let Observation::Available(partial_app_ops) = &partial_report.app_ops else {
+        panic!("unambiguous AppOps rows remain available");
+    };
+    assert!(partial_app_ops.iter().any(|operation| {
+        operation.identifier.eq_ignore_ascii_case("CAMERA") && operation.mode == AppOpsMode::Unknown
+    }));
+    assert!(partial_app_ops.iter().any(|operation| {
+        operation.identifier.eq_ignore_ascii_case("READ_CONTACTS")
+            && operation.mode == AppOpsMode::Allowed
+    }));
+    assert!(partial_report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.operation == PermissionProbeOperation::AppOpsQuery
+            && diagnostic.outcome == PermissionProbeOutcome::PartiallyParsed
+            && diagnostic.ambiguous_rows == 1
+            && diagnostic.malformed_rows == 2
+    }));
+    assert_eq!(
+        limited_report.completeness,
+        PermissionReportCompleteness::Partial
+    );
+    assert_eq!(limited_report.permissions, Observation::Unavailable);
+    assert!(matches!(limited_report.app_ops, Observation::Available(_)));
+    assert!(limited_report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.operation == PermissionProbeOperation::PackagePermissionDump
+            && diagnostic.outcome == PermissionProbeOutcome::ResponseLimitExceeded
+            && diagnostic.response_bytes.is_none()
+    }));
+    let Observation::Available(permissions) = &report.permissions else {
+        panic!("package permission source should be available");
+    };
+    let contacts = permissions
+        .iter()
+        .find(|permission| permission.identifier == "android.permission.READ_CONTACTS")
+        .expect("requested permission row");
+    assert_eq!(contacts.request_state, PermissionRequestState::Requested);
+    assert_eq!(contacts.grant_state, PermissionGrantState::Denied);
+    let access = |kind| {
+        report
+            .special_access
+            .iter()
+            .find(|item| item.kind == kind)
+            .expect("special access row")
+    };
+    assert_eq!(
+        access(SpecialAccessKind::Overlay).state,
+        Observation::Available(SpecialAccessState::Enabled)
+    );
+    assert_eq!(
+        access(SpecialAccessKind::Accessibility).state,
+        Observation::Available(SpecialAccessState::Enabled)
+    );
+    assert_eq!(
+        access(SpecialAccessKind::DeviceAdministrator).state,
+        Observation::Available(SpecialAccessState::Enabled)
+    );
+    assert_eq!(
+        access(SpecialAccessKind::NotificationListener).state,
+        Observation::Available(SpecialAccessState::NotEnabled)
+    );
+    assert_eq!(
+        access(SpecialAccessKind::UsageAccess).state,
+        Observation::Available(SpecialAccessState::NotEnabled)
+    );
+    assert_eq!(
+        access(SpecialAccessKind::UnknownApplicationInstall).state,
+        Observation::Available(SpecialAccessState::DefaultMode)
+    );
+    assert_eq!(
+        access(SpecialAccessKind::Vpn).state,
+        Observation::Available(SpecialAccessState::Configured)
+    );
+    assert_eq!(
+        access(SpecialAccessKind::BatteryOptimizationExemption).state,
+        Observation::Available(SpecialAccessState::Exempt)
+    );
+    assert_eq!(
+        access(SpecialAccessKind::BatteryOptimizationExemption).evidence[0].scope,
+        PermissionEvidenceScope::DeviceWide
+    );
+    assert!(matches!(
+        &report.app_ops,
+        Observation::Available(operations)
+            if operations.iter().any(|operation| operation.mode == AppOpsMode::Default)
+    ));
+
+    let operations = fixture.executor.operations();
+    assert!(
+        operations.contains(&RecordedOperation::DumpApplicationPermissions {
+            serial: "USB-A".into(),
+            transport_id: "5".into(),
+            package_id: "com.example.tool".into(),
+        })
+    );
+    assert!(
+        operations.contains(&RecordedOperation::ReadApplicationAppOps {
+            serial: "USB-A".into(),
+            transport_id: "5".into(),
+            user_id: 0,
+            package_id: "com.example.tool".into(),
+        })
+    );
+    assert!(operations.contains(&RecordedOperation::ReadSecureSetting {
+        serial: "USB-A".into(),
+        transport_id: "5".into(),
+        user_id: 0,
+        key: SecureSettingKey::EnabledAccessibilityServices,
+    }));
+    assert!(operations.contains(&RecordedOperation::DumpDevicePolicy {
+        serial: "USB-A".into(),
+        transport_id: "5".into(),
+    }));
+    assert!(operations.contains(&RecordedOperation::DumpDeviceIdle {
+        serial: "USB-A".into(),
+        transport_id: "5".into(),
+    }));
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|operation| matches!(operation, RecordedOperation::ReadSecureSetting { .. }))
+            .count(),
+        3,
+        "the three profile settings should be read once and reused for the second package read"
+    );
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|operation| matches!(operation, RecordedOperation::DumpDevicePolicy { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|operation| matches!(operation, RecordedOperation::DumpDeviceIdle { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn unsupported_appops_is_explicit_and_never_converted_to_denied() {
+    use sairtrace_core::permission::{
+        PermissionIssue, PermissionReportCompleteness, SpecialAccessKind, SpecialAccessState,
+    };
+
+    let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let mut replies = metadata_inventory_replies(&present);
+    replies.extend([
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply(
+            "Package [com.example.tool] (abc):\n  requested permissions:\n    android.permission.INTERNET\n",
+        ),
+        failed_reply("Unknown command: appops\n"),
+        reply("null\n"),
+        reply("null\n"),
+        reply("Enabled Device Admins (User 0, provisioningState: 0):\n"),
+        reply("null\n"),
+        reply("Whitelist system apps:\ncom.android.system\nWhitelist user apps:\ncom.example.user\n"),
+        present.clone(),
+    ]);
+    let fixture = service_with(replies);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh device");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select authorized device");
+    fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("inventory establishes selected package identity");
+
+    let report = fixture
+        .service
+        .read_application_permissions(
+            AndroidUserId::from_raw(0),
+            "com.example.tool",
+            &CancellationToken::new(),
+        )
+        .expect("unsupported AppOps remains a partial report");
+    assert_eq!(report.app_ops, Observation::Unsupported);
+    assert_eq!(report.completeness, PermissionReportCompleteness::Partial);
+    assert!(report.issues.contains(&PermissionIssue::AppOpsUnsupported));
+    let overlay = report
+        .special_access
+        .iter()
+        .find(|item| item.kind == SpecialAccessKind::Overlay)
+        .expect("overlay row");
+    assert_eq!(overlay.state, Observation::Unsupported);
+    assert_ne!(
+        overlay.state,
+        Observation::Available(SpecialAccessState::Denied)
+    );
+}
+
+#[test]
+fn permission_report_is_discarded_when_transport_session_changes_during_read() {
+    let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let mut replies = metadata_inventory_replies(&present);
+    replies.extend([
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply(
+            "Package [com.example.tool] (abc):\n  requested permissions:\n    android.permission.INTERNET\n",
+        ),
+        reply("No operations.\n"),
+        reply("null\n"),
+        reply("null\n"),
+        reply("Enabled Device Admins (User 0, provisioningState: 0):\n"),
+        reply("null\n"),
+        reply("Whitelist system apps:\ncom.android.system\nWhitelist user apps:\ncom.example.user\n"),
+        device_list_reply(""),
+    ]);
+    let fixture = service_with(replies);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh device");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select authorized device");
+    fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("inventory establishes selected package identity");
+
+    assert_eq!(
+        fixture
+            .service
+            .read_application_permissions(
+                AndroidUserId::from_raw(0),
+                "com.example.tool",
+                &CancellationToken::new(),
+            )
+            .expect_err("session changed during permission read")
+            .code,
+        DeviceErrorCode::SelectionExpired
+    );
+}
+
+#[test]
+fn cancelled_permission_read_does_not_start_or_retarget_adb() {
+    let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let fixture = service_with(metadata_inventory_replies(&present));
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh device");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select authorized device");
+    fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("inventory establishes selected package identity");
+
+    let operations_before_cancellation = fixture.executor.operations();
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    assert_eq!(
+        fixture
+            .service
+            .read_application_permissions(
+                AndroidUserId::from_raw(0),
+                "com.example.tool",
+                &cancellation,
+            )
+            .expect_err("cancelled permission report")
+            .code,
+        DeviceErrorCode::Cancelled
+    );
+    assert_eq!(
+        fixture.executor.operations(),
+        operations_before_cancellation
+    );
+}
+
+#[test]
 fn inventory_discards_results_when_the_selected_transport_session_changes() {
     let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
     let fixture = service_with([
@@ -964,7 +1456,7 @@ fn apk_metadata_uses_the_selected_device_profile_and_caches_only_session_bound_r
         version_reply(),
         present.clone(),
         reply("Users:\n UserInfo{0:Owner:13} running\n"),
-        reply("package:/data/app/~~safe/com.example.tool/base.apk\n"),
+        reply("package:/data/app/~~safe/com.example.tool/base.apk\npackage:/data/app/~~safe/com.example.tool/split_config.en.apk\npackage:/data/app/~~safe/com.example.tool/split_config.arm64_v8a.apk\npackage:/data/app/~~safe/com.example.tool/split_config.xxhd.apk\n"),
         Reply {
             stdout: b"synthetic APK fixture".to_vec(),
             success: true,
@@ -1003,6 +1495,15 @@ fn apk_metadata_uses_the_selected_device_profile_and_caches_only_session_bound_r
     assert_eq!(first.selected_locale, "en-US");
     assert_eq!(first.labels[0].value.as_deref(), Some("Example Tool"));
     assert_eq!(first.manifest.version_code, Observation::Available(42));
+    assert_eq!(first.icon.state, ApplicationIconState::Unavailable);
+    assert_eq!(
+        first.warnings[0].code,
+        ApplicationMetadataWarningCode::IconFrameworkResourceUnavailable
+    );
+    assert_eq!(
+        first.manifest.split_names,
+        ["config.arm64_v8a", "config.en", "config.xxhd"]
+    );
 
     let second = fixture
         .service

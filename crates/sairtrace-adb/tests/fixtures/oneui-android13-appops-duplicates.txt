@@ -1,0 +1,7 @@
+Uid mode: COARSE_LOCATION: foreground
+FINE_LOCATION: foreground
+READ_CONTACTS: ignore
+CAMERA: foreground
+COARSE_LOCATION: allow
+FINE_LOCATION: allow
+CAMERA: allow

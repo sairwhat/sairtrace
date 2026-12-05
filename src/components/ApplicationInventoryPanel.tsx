@@ -3,8 +3,13 @@ import {
   listApplicationUsers,
   readApplicationInventory,
   readApplicationMetadata,
+  readApplicationPermissions,
   type AndroidUser,
+  type ApplicationPermission,
   type ApplicationApkMetadata,
+  type ApplicationPermissionReport,
+  type PermissionGrantState,
+  type SpecialAccessObservation,
   type ApplicationInventory,
   type ApplicationKind,
   type InstalledApplication,
@@ -15,16 +20,19 @@ import { StatePanel } from "./StatePanel";
 
 const PAGE_SIZE = 100;
 
-type BusyState = "profiles" | "inventory" | "metadata" | null;
+type ViewingMode = "simple" | "advanced";
+type BusyState = "profiles" | "inventory" | "metadata" | "permissions" | null;
 type KindFilter = "all" | ApplicationKind;
 type LauncherFilter = "all" | LauncherVisibility;
 
 export function ApplicationInventoryPanel({
   deviceId,
   sessionRevision,
+  mode = "simple",
 }: {
   deviceId: number | null;
   sessionRevision: number | null;
+  mode?: ViewingMode;
 }) {
   const hasSelectedSession = deviceId !== null && sessionRevision !== null;
   const sessionKey = hasSelectedSession ? `${deviceId}:${sessionRevision}` : "none";
@@ -34,6 +42,7 @@ export function ApplicationInventoryPanel({
   const [userId, setUserId] = useState<number | null>(null);
   const [inventory, setInventory] = useState<ApplicationInventory | null>(null);
   const [apkMetadata, setApkMetadata] = useState<ApplicationApkMetadata | null>(null);
+  const [permissionReport, setPermissionReport] = useState<ApplicationPermissionReport | null>(null);
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
   const metadataTarget = `${sessionKey}:${userId ?? "none"}:${selectedPackageId ?? "none"}`;
   const metadataTargetRef = useRef(metadataTarget);
@@ -72,6 +81,7 @@ export function ApplicationInventoryPanel({
         setUsers([]);
         setInventory(null);
         setApkMetadata(null);
+        setPermissionReport(null);
         return;
       }
       setUsers(snapshot.users);
@@ -80,12 +90,14 @@ export function ApplicationInventoryPanel({
       );
       setInventory(null);
       setApkMetadata(null);
+      setPermissionReport(null);
       setSelectedPackageId(null);
     } catch (cause) {
       if (sessionKeyRef.current === requestSession) {
         setUsers([]);
         setInventory(null);
         setApkMetadata(null);
+        setPermissionReport(null);
         setError(toDeviceApiError(cause));
       }
     } finally {
@@ -105,6 +117,7 @@ export function ApplicationInventoryPanel({
     setUserId(null);
     setInventory(null);
     setApkMetadata(null);
+    setPermissionReport(null);
     setSelectedPackageId(null);
     setError(null);
     setPage(0);
@@ -126,6 +139,7 @@ export function ApplicationInventoryPanel({
     setError(null);
     setInventory(null);
     setApkMetadata(null);
+    setPermissionReport(null);
     setSelectedPackageId(null);
     setPage(0);
     const requestSession = sessionKey;
@@ -208,11 +222,58 @@ export function ApplicationInventoryPanel({
     }
   };
 
+  const loadApplicationPermissions = async () => {
+    if (!hasSelectedSession || userId === null || !selectedApplication || busyRef.current) return;
+    busyRef.current = true;
+    setBusy("permissions");
+    setError(null);
+    setPermissionReport(null);
+    const requestSession = sessionKey;
+    const requestUserId = userId;
+    const requestPackageId = selectedApplication.packageId;
+    const requestTarget = `${requestSession}:${requestUserId}:${requestPackageId}`;
+    const operationId = makeOperationId();
+    activeOperation.current = operationId;
+    try {
+      const report = await readApplicationPermissions(
+        operationId,
+        requestUserId,
+        requestPackageId,
+      );
+      if (sessionKeyRef.current !== requestSession || metadataTargetRef.current !== requestTarget) return;
+      if (
+        report.deviceId !== deviceId ||
+        report.sessionRevision !== sessionRevision ||
+        report.userId !== requestUserId ||
+        report.packageId !== requestPackageId
+      ) {
+        setError(new DeviceApiError("selectionExpired", "The selected device, profile, or package changed. Select it again."));
+        return;
+      }
+      setPermissionReport(report);
+    } catch (cause) {
+      if (sessionKeyRef.current === requestSession && metadataTargetRef.current === requestTarget) {
+        setError(toDeviceApiError(cause));
+      }
+    } finally {
+      if (activeOperation.current === operationId) {
+        activeOperation.current = null;
+        busyRef.current = false;
+        setBusy(null);
+      }
+    }
+  };
+
   useEffect(() => {
-    if (busyRef.current && busyStateRef.current === "metadata" && activeOperation.current) {
+    if (
+      busyRef.current &&
+      (busyStateRef.current === "metadata" || busyStateRef.current === "permissions") &&
+      activeOperation.current
+    ) {
       void cancelDeviceOperation(activeOperation.current).catch(() => undefined);
     }
     setApkMetadata(null);
+    setPermissionReport(null);
   }, [metadataTarget]);
 
   const visibleApplications = useMemo(() => {
@@ -244,6 +305,13 @@ export function ApplicationInventoryPanel({
   const selectedApplication = inventory?.applications.find(
     (application) => application.packageId === selectedPackageId,
   ) ?? null;
+  const currentPermissionReport = permissionReport &&
+    permissionReport.deviceId === deviceId &&
+    permissionReport.sessionRevision === sessionRevision &&
+    permissionReport.userId === userId &&
+    permissionReport.packageId === selectedPackageId
+    ? permissionReport
+    : null;
   if (!hasSelectedSession) {
     return (
       <section className="inventory-card" aria-labelledby="inventory-title">
@@ -272,7 +340,19 @@ export function ApplicationInventoryPanel({
         </div>
       </header>
 
-      {error ? <div className="device-error" role="alert">{error.message}</div> : null}
+      {error ? (
+        <div className="device-error" role="alert">
+          {error.message}
+          {mode === "advanced" && error.diagnostic ? (
+            <div className="permission-advanced-detail" aria-label="Technical diagnostic">
+              <span>Operation: {deviceOperationLabel(error.diagnostic.operation)}</span>
+              <span>Output stream: {error.diagnostic.outputStream}</span>
+              <span>Bytes observed: {error.diagnostic.observedBytes.toLocaleString()}</span>
+              <span>Safety limit: {error.diagnostic.limitBytes.toLocaleString()} bytes</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="inventory-profile-row">
         <label htmlFor="inventory-user">Android profile</label>
@@ -285,6 +365,7 @@ export function ApplicationInventoryPanel({
             setInventory(null);
             setSelectedPackageId(null);
             setApkMetadata(null);
+            setPermissionReport(null);
           }}
           value={userId ?? ""}
         >
@@ -308,6 +389,9 @@ export function ApplicationInventoryPanel({
       ) : null}
       {busy === "metadata" ? (
         <StatePanel kind="loading" title="Reading local APK resources" description="SairTrace transfers bounded APK data from the selected profile, inspects it locally, and removes each temporary copy when finished. You can cancel this request." />
+      ) : null}
+      {busy === "permissions" ? (
+        <StatePanel kind="loading" title="Reading permission and special access state" description="SairTrace reads package-manager, AppOps, profile settings, and supported device policy data. This inspection does not change permissions or device settings. You can cancel it." />
       ) : null}
 
       {inventory ? (
@@ -398,11 +482,15 @@ export function ApplicationInventoryPanel({
               {selectedApplication ? (
                 <ApplicationDetails
                   application={selectedApplication}
+                  mode={mode}
                   profile={inventory.user}
                   metadata={apkMetadata?.packageId === selectedApplication.packageId ? apkMetadata : null}
+                  permissionReport={currentPermissionReport}
+                  permissionBusy={busy === "permissions"}
                   metadataBusy={busy === "metadata"}
                   disabled={busy !== null}
                   onReadMetadata={() => void loadApkMetadata()}
+                  onReadPermissions={() => void loadApplicationPermissions()}
                 />
               ) : (
                 <StatePanel kind="empty" title="Choose an application" description="Select a package row to review its available details." />
@@ -419,18 +507,26 @@ export function ApplicationInventoryPanel({
 
 function ApplicationDetails({
   application,
+  mode,
   profile,
   metadata,
+  permissionReport,
+  permissionBusy,
   metadataBusy,
   disabled,
   onReadMetadata,
+  onReadPermissions,
 }: {
   application: InstalledApplication;
+  mode: ViewingMode;
   profile: AndroidUser;
   metadata: ApplicationApkMetadata | null;
+  permissionReport: ApplicationPermissionReport | null;
+  permissionBusy: boolean;
   metadataBusy: boolean;
   disabled: boolean;
   onReadMetadata: () => void;
+  onReadPermissions: () => void;
 }) {
   const label = metadata ? preferredLabel(metadata) : null;
   const rows: Array<[string, ReactNode]> = [
@@ -472,7 +568,14 @@ function ApplicationDetails({
       {metadata?.icon.adaptive ? (
         <p className="application-detail-note">Adaptive icon preview combines the APK layers. Android launchers may apply an OEM-specific shape mask, so the displayed shape can differ.</p>
       ) : null}
-      {metadata ? <ApkResourceDetails metadata={metadata} label={label} /> : null}
+      {metadata ? <ApkResourceDetails metadata={metadata} label={label} mode={mode} /> : null}
+      <PermissionAnalysis
+        mode={mode}
+        report={permissionReport}
+        busy={permissionBusy}
+        disabled={disabled}
+        onRead={onReadPermissions}
+      />
       <dl className="detail-list">
         {rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
@@ -483,7 +586,7 @@ function ApplicationDetails({
   );
 }
 
-function ApkResourceDetails({ metadata, label }: { metadata: ApplicationApkMetadata; label: string | null }) {
+function ApkResourceDetails({ metadata, label, mode }: { metadata: ApplicationApkMetadata; label: string | null; mode: ViewingMode }) {
   const labelState = metadata.labels.find((entry) => entry.locale === metadata.selectedLocale)?.state ?? "missing";
   return (
     <div className="apk-resource-details">
@@ -492,6 +595,20 @@ function ApkResourceDetails({ metadata, label }: { metadata: ApplicationApkMetad
         <p className="application-detail-note">At least one locale has an explicitly blank or whitespace-only label. This is a metadata observation, not a risk finding.</p>
       ) : null}
       <p><strong>Icon:</strong> {iconStateLabel(metadata.icon.state)}{metadata.icon.adaptive ? " · adaptive" : ""}</p>
+      {metadata.warnings.map((warning, index) => (
+        <p className="inventory-notice" key={`${warning.code}:${index}`} role="status">
+          {warning.code === "iconFrameworkResourceUnavailable"
+            ? "The icon references an Android framework resource that is not contained in this app's APK, so SairTrace leaves the preview unavailable. Other available APK details remain usable."
+            : warning.code === "iconResourceFormatUnsupported"
+              ? "SairTrace could not interpret the icon resource response with its supported formats. Other available APK details remain usable; the icon is not classified as missing."
+              : warning.code === "iconAssetUnavailable"
+                ? "The referenced icon asset could not be read from this APK. Other available details remain usable; this does not establish that the application has no icon."
+                : "Icon extraction stopped at a safety bound. Other available APK details remain usable; this does not establish that the icon is absent."}
+          {mode === "advanced" ? (
+            <span> Technical: {warning.code}{warning.observed !== null ? ` · observed ${warning.observed}` : ""}{warning.limit !== null ? ` · limit ${warning.limit}${warning.code === "iconResourceScanLimit" ? " resource entries" : " bytes"}` : ""}.</span>
+          ) : null}
+        </p>
+      ))}
       {metadata.labels.length > 0 ? (
         <details>
           <summary>Localized labels ({metadata.labels.length})</summary>
@@ -522,6 +639,367 @@ function ApkResourceDetails({ metadata, label }: { metadata: ApplicationApkMetad
       </div>
     </div>
   );
+}
+
+function PermissionAnalysis({
+  mode,
+  report,
+  busy,
+  disabled,
+  onRead,
+}: {
+  mode: ViewingMode;
+  report: ApplicationPermissionReport | null;
+  busy: boolean;
+  disabled: boolean;
+  onRead: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [stateFilter, setStateFilter] = useState<"all" | "granted" | "denied" | "unknown">("all");
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const permissions = report?.permissions.state === "available"
+    ? report.permissions.value.filter((permission) => {
+      if (mode === "simple" && permission.requestState !== "requested") return false;
+      if (
+        normalizedQuery &&
+        !permission.identifier.toLocaleLowerCase().includes(normalizedQuery) &&
+        !permissionLabel(permission.identifier).toLocaleLowerCase().includes(normalizedQuery) &&
+        !permissionExplanation(permission.identifier).toLocaleLowerCase().includes(normalizedQuery)
+      ) return false;
+      return stateFilter === "all" || permissionMatchesFilter(permission, stateFilter);
+    })
+    : [];
+  const specialAccess = report?.specialAccess.filter((entry) => {
+    if (
+      normalizedQuery &&
+      !specialAccessTitle(entry.kind).toLocaleLowerCase().includes(normalizedQuery) &&
+      !entry.kind.toLocaleLowerCase().includes(normalizedQuery)
+    ) return false;
+    return stateFilter === "all" || specialAccessMatchesFilter(entry, stateFilter);
+  }) ?? [];
+
+  return (
+    <details className="permission-analysis">
+      <summary>Permissions and special access</summary>
+      <p className="application-detail-note">
+        This is a read-only view of what Android reports for this profile. An unknown or unavailable state does not mean access was denied.
+      </p>
+      <button className="button-secondary" disabled={disabled} onClick={onRead} type="button">
+        {busy ? "Inspecting permissions…" : report ? "Refresh permission details" : "Inspect permissions"}
+      </button>
+      {busy ? <p role="status">Reading package and access settings. This request can be cancelled.</p> : null}
+      {report ? (
+        <div className="permission-report" aria-live="polite">
+          {report.completeness === "partial" ? (
+            <p className="inventory-notice" role="status">
+              Android did not provide every permission or access detail. Unavailable, unsupported, and unknown results remain distinct from denied.
+            </p>
+          ) : null}
+          <p className="permission-explanation">
+            {mode === "simple"
+              ? "Requested means the app declared a permission. Granted and denied are explicit Android results for this profile. Special access is shown separately. None of these states is a threat judgment."
+              : "Package declarations, profile-scoped grants, AppOps modes, and special-access settings come from separate Android sources. AppOps Default is not proof of allow or deny."}
+          </p>
+          <div className="permission-filters">
+            <label>
+              <span>Search permissions and access</span>
+              <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder={mode === "advanced" ? "permission ID or access type" : "permission or access"} />
+            </label>
+            <label>
+              <span>State</span>
+              <select value={stateFilter} onChange={(event) => setStateFilter(event.currentTarget.value as typeof stateFilter)}>
+                <option value="all">All states</option>
+                <option value="granted">Granted or enabled</option>
+                <option value="denied">Denied or not enabled</option>
+                <option value="unknown">Unknown or unavailable</option>
+              </select>
+            </label>
+          </div>
+
+          <h4>Special access</h4>
+          {specialAccess.length ? (
+            <ul className="special-access-list">
+              {specialAccess.map((entry) => (
+                <li key={entry.kind}>
+                  <strong>{specialAccessTitle(entry.kind)}</strong>
+                  <span>{specialAccessStateLabel(entry.state)}</span>
+                  <small>{specialAccessExplanation(entry)}</small>
+                  {mode === "advanced" ? (
+                    <div className="permission-advanced-detail">
+                      <span>Capability declared: {specialAccessEvidenceLabel(entry, "declared")}</span>
+                      <span>AppOps: {specialAccessEvidenceLabel(entry, "appOp")}</span>
+                      <span>Declared components: {specialAccessEvidenceLabel(entry, "declaredComponents")}</span>
+                      <span>Active components: {specialAccessEvidenceLabel(entry, "activeComponents")}</span>
+                      <span>Evidence: {entry.evidence.map((evidence) => `${evidence.source} · ${evidence.scope}`).join(", ") || "Unknown"}</span>
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : <p>No special access rows match this search and state.</p>}
+
+          <h4>{mode === "simple" ? "Requested permissions" : "Permission identifiers"}</h4>
+          {report.permissions.state === "available" ? (
+            permissions.length ? (
+              <ul className="permission-list">
+                {permissions.map((permission) => <PermissionRow key={permission.identifier} permission={permission} mode={mode} />)}
+              </ul>
+            ) : <p>No permissions match this search and state.</p>
+          ) : (
+            <p role="status">Permission list: {observationLabel(report.permissions)}. Android did not provide enough information to establish requested or grant states.</p>
+          )}
+
+          {mode === "advanced" ? (
+            <section className="app-ops-list" aria-labelledby="app-ops-title">
+              <h4 id="app-ops-title">AppOps modes</h4>
+              {report.appOps.state === "available" ? (
+                report.appOps.value.length ? (
+                  <ul>
+                    {report.appOps.value.map((operation) => (
+                      <li key={`${operation.identifier}:${operation.scope}`}>
+                        <code>{operation.identifier}</code>: {operation.mode} <small>({operation.scope}; {operation.evidence.source})</small>
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p>Android returned no explicit AppOps entries. Missing entries are not treated as denied.</p>
+              ) : <p role="status">AppOps: {observationLabel(report.appOps)}</p>}
+              <ul className="permission-limitations">
+                {report.limitations.map((limitation) => <li key={limitation}>{limitationLabel(limitation)}</li>)}
+              </ul>
+            </section>
+          ) : null}
+          {report.issues.length > 0 ? (
+            <section className="permission-issue-list" aria-label="Inspection notes">
+              <h4>Inspection notes</h4>
+              <ul>
+                {report.issues.map((issue) => (
+                  <li key={issue}>
+                    {mode === "advanced" ? <code>{issue}</code> : null}
+                    {permissionIssueMessage(issue)}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {mode === "advanced" ? (
+            <section className="permission-diagnostics" aria-label="Technical inspection diagnostics">
+              <h4>Technical diagnostics</h4>
+              {report.diagnostics.length > 0 ? (
+                <ul>
+                  {report.diagnostics.map((diagnostic, index) => (
+                    <li key={`${diagnostic.operation}:${index}`}>
+                      <code>{diagnostic.operation}</code>: {permissionProbeOutcomeLabel(diagnostic)}
+                      {diagnostic.responseBytes === null
+                        ? `; response size not retained (cap ${formatByteCount(diagnostic.maxOutputBytes)})`
+                        : `; ${formatByteCount(diagnostic.responseBytes)} of ${formatByteCount(diagnostic.maxOutputBytes)} maximum`}
+                      {diagnostic.malformedRows > 0 ? `; ${diagnostic.malformedRows} malformed row(s)` : ""}
+                      {diagnostic.ambiguousRows > 0 ? `; ${diagnostic.ambiguousRows} conflicting row(s)` : ""}
+                    </li>
+                  ))}
+                </ul>
+              ) : <p>No probe diagnostics were recorded.</p>}
+            </section>
+          ) : null}
+        </div>
+      ) : null}
+    </details>
+  );
+}
+
+function PermissionRow({ permission, mode }: { permission: ApplicationPermission; mode: ViewingMode }) {
+  return (
+    <li>
+      <strong>{mode === "advanced" ? permission.identifier : permissionLabel(permission.identifier)}</strong>
+      <span>{mode === "advanced" ? `Request: ${permission.requestState} · Grant: ${permission.grantState}` : grantStateLabel(permission.grantState)}</span>
+      {mode === "simple" ? <small>{permissionExplanation(permission.identifier)}</small> : (
+        <small>Evidence: {permission.evidence.map((evidence) => `${evidence.source} · ${evidence.scope}`).join(", ") || "Unknown"}</small>
+      )}
+    </li>
+  );
+}
+
+function permissionMatchesFilter(permission: ApplicationPermission, filter: "granted" | "denied" | "unknown"): boolean {
+  if (filter === "granted") return permission.grantState === "granted";
+  if (filter === "denied") return permission.grantState === "denied";
+  return permission.grantState === "unknown" || permission.grantState === "unavailable" || permission.grantState === "unsupported";
+}
+
+function specialAccessMatchesFilter(entry: SpecialAccessObservation, filter: "granted" | "denied" | "unknown"): boolean {
+  if (entry.state.state !== "available") return filter === "unknown";
+  if (filter === "granted") return ["enabled", "configured", "exempt", "foregroundOnly"].includes(entry.state.value);
+  if (filter === "denied") return ["denied", "notEnabled", "notConfigured", "notExempt"].includes(entry.state.value);
+  return entry.state.value === "defaultMode";
+}
+
+function permissionLabel(identifier: string): string {
+  const labels: Record<string, string> = {
+    "android.permission.ACCESS_BACKGROUND_LOCATION": "Background location",
+    "android.permission.ACCESS_COARSE_LOCATION": "Approximate location",
+    "android.permission.ACCESS_FINE_LOCATION": "Precise location",
+    "android.permission.CAMERA": "Camera",
+    "android.permission.POST_NOTIFICATIONS": "Notifications",
+    "android.permission.READ_CALENDAR": "Read calendar",
+    "android.permission.WRITE_CALENDAR": "Change calendar",
+    "android.permission.READ_CALL_LOG": "Read call history",
+    "android.permission.READ_CONTACTS": "Read contacts",
+    "android.permission.RECORD_AUDIO": "Microphone",
+    "android.permission.READ_SMS": "Read text messages",
+    "android.permission.SEND_SMS": "Send text messages",
+    "android.permission.WRITE_CONTACTS": "Change contacts",
+  };
+  return labels[identifier] ?? "Additional Android permission";
+}
+
+function permissionExplanation(identifier: string): string {
+  const explanations: Record<string, string> = {
+    "android.permission.ACCESS_BACKGROUND_LOCATION": "Can access location while the app is not in use.",
+    "android.permission.ACCESS_COARSE_LOCATION": "Can access approximate location.",
+    "android.permission.ACCESS_FINE_LOCATION": "Can access precise location.",
+    "android.permission.CAMERA": "Can use the device camera.",
+    "android.permission.POST_NOTIFICATIONS": "Can post notifications when Android allows them.",
+    "android.permission.READ_CALENDAR": "Can read calendar events.",
+    "android.permission.WRITE_CALENDAR": "Can create or change calendar events.",
+    "android.permission.READ_CALL_LOG": "Can read call history.",
+    "android.permission.READ_CONTACTS": "Can read contacts.",
+    "android.permission.RECORD_AUDIO": "Can record audio through the microphone.",
+    "android.permission.READ_SMS": "Can read text messages.",
+    "android.permission.SEND_SMS": "Can send text messages when Android permits it.",
+    "android.permission.WRITE_CONTACTS": "Can create or change contacts.",
+  };
+  return explanations[identifier] ?? "Android-specific capability; its exact behavior depends on the platform and permission definition.";
+}
+
+function grantStateLabel(state: PermissionGrantState): string {
+  switch (state) {
+    case "granted": return "Granted by Android";
+    case "denied": return "Denied by Android";
+    case "notApplicable": return "Not requested";
+    case "unavailable": return "Unavailable";
+    case "unsupported": return "Unsupported";
+    case "unknown": return "Unknown";
+  }
+}
+
+function specialAccessTitle(kind: SpecialAccessObservation["kind"]): string {
+  switch (kind) {
+    case "overlay": return "Draw over other apps";
+    case "accessibility": return "Accessibility service access";
+    case "deviceAdministrator": return "Device administrator";
+    case "notificationListener": return "Notification access";
+    case "usageAccess": return "Usage history access";
+    case "unknownApplicationInstall": return "Install apps from this source";
+    case "vpn": return "Always-on VPN configuration";
+    case "batteryOptimizationExemption": return "Battery optimization exemption";
+  }
+}
+
+function specialAccessStateLabel(observation: SpecialAccessObservation["state"]): string {
+  if (observation.state === "unavailable") return "Unavailable";
+  if (observation.state === "unsupported") return "Unsupported";
+  if (observation.state === "unknown") return "Unknown";
+  switch (observation.value) {
+    case "enabled": return "Enabled";
+    case "notEnabled": return "Not enabled";
+    case "denied": return "Denied by AppOps";
+    case "foregroundOnly": return "Allowed while in the foreground";
+    case "defaultMode": return "Default mode; effective access is not established";
+    case "configured": return "Configured as the always-on provider";
+    case "notConfigured": return "Not configured as the always-on provider";
+    case "exempt": return "Listed as exempt";
+    case "notExempt": return "Not listed as exempt";
+  }
+}
+
+function specialAccessExplanation(entry: SpecialAccessObservation): string {
+  switch (entry.kind) {
+    case "overlay": return "AppOps mode reported by Android; Default does not establish allow or deny.";
+    case "accessibility": return "Enabled service list for the selected Android profile.";
+    case "deviceAdministrator": return "Active administrators reported for the selected Android profile.";
+    case "notificationListener": return "Enabled notification listener list for the selected Android profile.";
+    case "usageAccess": return "AppOps mode for access to app usage history.";
+    case "unknownApplicationInstall": return "AppOps mode for requesting installation of other apps.";
+    case "vpn": return "This reads the always-on provider setting; it does not prove an active VPN tunnel.";
+    case "batteryOptimizationExemption": return "Android reports this allowlist at device scope; it is not attributed to one profile.";
+  }
+}
+
+function specialAccessEvidenceLabel(
+  entry: SpecialAccessObservation,
+  field: "declared" | "appOp" | "declaredComponents" | "activeComponents",
+): ReactNode {
+  const appOpsBacked = ["overlay", "usageAccess", "unknownApplicationInstall"].includes(entry.kind);
+  const componentBacked = ["accessibility", "deviceAdministrator", "notificationListener", "vpn"].includes(entry.kind);
+  if (field === "declared" && entry.kind === "batteryOptimizationExemption") return "Not applicable";
+  if (field === "appOp" && !appOpsBacked) return "Not applicable";
+  if (field === "declaredComponents" && (!componentBacked || entry.kind === "batteryOptimizationExemption")) return "Not applicable";
+  if (field === "activeComponents") {
+    if (["overlay", "usageAccess", "unknownApplicationInstall", "batteryOptimizationExemption"].includes(entry.kind)) return "Not applicable";
+    if (entry.kind === "vpn") return "Not observed";
+  }
+  switch (field) {
+    case "declared": return observationLabel(entry.declared);
+    case "appOp": return observationLabel(entry.appOp);
+    case "declaredComponents": return observationLabel(entry.declaredComponents);
+    case "activeComponents": return observationLabel(entry.activeComponents);
+  }
+}
+
+function limitationLabel(limitation: string): string {
+  switch (limitation) {
+    case "androidTextOutputVariesByVersionAndOem": return "Text output can vary across Android versions and manufacturers.";
+    case "specialServiceDeclarationMayBeUnobservable": return "Disabled or OEM-specific service declarations may not appear in package resolver output.";
+    case "appOpsMayBeSharedByUid": return "AppOps may apply to a UID shared by multiple packages.";
+    case "batteryOptimizationListIsDeviceWide": return "Battery optimization exemption evidence is device-wide.";
+    case "alwaysOnVpnConfigurationDoesNotProveActiveTunnel": return "Always-on VPN configuration does not prove a VPN is currently connected.";
+    default: return "Android may limit this information on this device or profile.";
+  }
+}
+
+function permissionIssueMessage(issue: string): string {
+  switch (issue) {
+    case "packagePermissionDataUnavailable": return "Android did not provide package permission details; related states remain unknown.";
+    case "packagePermissionDataMalformed": return "The package permission response could not be interpreted safely; related states remain unknown.";
+    case "runtimePermissionDataUnavailable": return "Android did not include runtime permission details for this profile; affected grants remain unknown.";
+    case "appOpsUnavailable": return "Android did not provide AppOps information for this application.";
+    case "appOpsMalformed": return "Some AppOps rows could not be interpreted; other parsed rows remain available.";
+    case "appOpsAmbiguousRows": return "Android reported conflicting modes for some AppOps; those modes are shown as unknown.";
+    case "appOpsUnsupported": return "This Android version does not support the AppOps query used here.";
+    case "accessibilitySettingsUnavailable": return "Accessibility service state was unavailable for this profile.";
+    case "accessibilitySettingsMalformed": return "Accessibility settings used an unrecognized response format.";
+    case "notificationListenerSettingsUnavailable": return "Notification listener state was unavailable for this profile.";
+    case "notificationListenerSettingsMalformed": return "Notification listener settings used an unrecognized response format.";
+    case "alwaysOnVpnSettingUnavailable": return "The always-on VPN setting was unavailable.";
+    case "alwaysOnVpnSettingMalformed": return "The always-on VPN setting used an unrecognized response format.";
+    case "devicePolicyDataUnavailable": return "Device administrator state was unavailable.";
+    case "devicePolicyDataMalformed": return "Device policy data used an unrecognized response format.";
+    case "batteryOptimizationDataUnavailable": return "Battery optimization exemption data was unavailable.";
+    case "batteryOptimizationDataMalformed": return "Battery optimization data used an unrecognized response format.";
+    case "platformOutputUnsupported": return "This Android version does not expose one of the inspected details.";
+    case "responseFormatUnsupported": return "Android returned a format this version does not recognize; affected details remain unsupported.";
+    case "probeTimedOut": return "An inspection section timed out; successful sections remain available.";
+    case "responseLimitReached": return "An inspection response exceeded its safety limit; that section is unavailable while other results remain shown.";
+    default: return "Android could not provide one or more inspection details.";
+  }
+}
+
+function permissionProbeOutcomeLabel(diagnostic: ApplicationPermissionReport["diagnostics"][number]): string {
+  switch (diagnostic.outcome) {
+    case "available": return "available";
+    case "partiallyParsed": return "partially parsed";
+    case "unavailable": return "unavailable";
+    case "unsupported": return "unsupported by Android";
+    case "unsupportedFormat": return "unsupported response format";
+    case "malformed": return "malformed response";
+    case "responseLimitExceeded": return "response byte limit reached; ADB transfer stopped";
+    case "resultLimitExceeded": return "parsed result limit reached";
+    case "timedOut": return "timed out";
+  }
+}
+
+function formatByteCount(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 function preferredLabel(metadata: ApplicationApkMetadata): string | null {
@@ -557,6 +1035,23 @@ function observationLabel<T>(observation: { state: string; value?: T }): ReactNo
   if (observation.state === "unavailable") return "Unavailable";
   if (observation.state === "unsupported") return "Unsupported";
   return "Unknown";
+}
+
+function deviceOperationLabel(operation: string): string {
+  switch (operation) {
+    case "listUsers": return "List Android profiles";
+    case "listPackages": return "List installed packages";
+    case "dumpPackages": return "Read package manager details";
+    case "queryLaunchers": return "Query launcher activities";
+    case "resolveApkPaths": return "Resolve APK paths (pm path)";
+    case "readApk": return "Read APK bytes (ADB exec-out cat)";
+    case "dumpApplicationPermissions": return "Read package permissions (dumpsys package)";
+    case "readApplicationAppOps": return "Read AppOps modes";
+    case "readSecureSetting": return "Read profile setting";
+    case "dumpDevicePolicy": return "Read device policy data";
+    case "dumpDeviceIdle": return "Read device idle exemptions";
+    default: return "ADB inspection operation";
+  }
 }
 
 function profileLabel(user: AndroidUser): string {

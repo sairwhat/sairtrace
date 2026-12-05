@@ -15,5 +15,7 @@ Status: Accepted direction = explicitly agreed high-level choice; Proposed = det
 | [0009](0009-adb-provisioning-and-session-binding.md) | User-managed ADB provisioning, typed operations and transport-session binding | Implemented and owner-approved for Phase 2 (2026-12-04) |
 | [0010](0010-phase-three-application-inventory.md) | Batched, profile-scoped, read-only package inventory | Implemented and owner-approved (2026-12-04) |
 | [0011](0011-phase-four-apk-metadata.md) | User-managed AAPT2, bounded local APK extraction, icon rendering and descriptive certificate fields | Implemented, owner-approved and merged (2026-12-04) |
+| [0012](0012-phase-five-permission-analysis.md) | Typed, read-only, profile/session-bound permission and special-access analysis | Implemented and verified on feature branch; owner approval pending (2026-12-05) |
+| [0013](0013-phase-five-adb-output-reliability.md) | Bounded, section-isolated Android response parsing with safe diagnostics | Implemented on Phase 5 feature branch; owner approval pending (2026-12-05) |
 
 New ADRs should record context, alternatives, decision, consequences, status and approval reference. Do not silently rewrite accepted decisions; supersede when needed.
