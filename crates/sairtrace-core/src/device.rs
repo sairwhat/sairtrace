@@ -198,14 +198,66 @@ pub enum DeviceErrorCode {
     Internal,
 }
 
+/// A fixed, data-free operation label that is safe to expose in local diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceOperationKind {
+    ListUsers,
+    ListPackages,
+    DumpPackages,
+    QueryLaunchers,
+    ResolveApkPaths,
+    ReadApk,
+    DumpApplicationPermissions,
+    ReadApplicationAppOps,
+    ReadSecureSetting,
+    DumpDevicePolicy,
+    DumpDeviceIdle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceOutputStream {
+    Stdout,
+    Stderr,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceError {
     pub code: DeviceErrorCode,
+    pub operation: Option<DeviceOperationKind>,
+    /// Bytes actually read; for an output-limit error this is bounded to limit + 1.
+    pub observed_bytes: Option<usize>,
+    pub limit_bytes: Option<usize>,
+    pub output_stream: Option<DeviceOutputStream>,
 }
 
 impl DeviceError {
     pub const fn new(code: DeviceErrorCode) -> Self {
-        Self { code }
+        Self {
+            code,
+            operation: None,
+            observed_bytes: None,
+            limit_bytes: None,
+            output_stream: None,
+        }
+    }
+
+    pub const fn with_operation(mut self, operation: DeviceOperationKind) -> Self {
+        self.operation = Some(operation);
+        self
+    }
+
+    pub const fn with_output_details(
+        mut self,
+        operation: DeviceOperationKind,
+        observed_bytes: usize,
+        limit_bytes: usize,
+        output_stream: DeviceOutputStream,
+    ) -> Self {
+        self.operation = Some(operation);
+        self.observed_bytes = Some(observed_bytes);
+        self.limit_bytes = Some(limit_bytes);
+        self.output_stream = Some(output_stream);
+        self
     }
 
     pub const fn safe_message(self) -> &'static str {

@@ -14,8 +14,8 @@ use sairtrace_core::application::{
 };
 use sairtrace_core::device::{
     AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
-    DeviceService, DeviceSnapshot, DeviceState, DeviceSummary, DeviceTransport, MetadataField,
-    MetadataUnavailableReason,
+    DeviceOperationKind, DeviceOutputStream, DeviceService, DeviceSnapshot, DeviceState,
+    DeviceSummary, DeviceTransport, MetadataField, MetadataUnavailableReason,
 };
 use sairtrace_core::permission::{
     AppOpsMode, ApplicationAppOp, ApplicationPermission, ApplicationPermissionReport,
@@ -266,6 +266,16 @@ async fn read_application_permissions(
 struct UiError {
     code: &'static str,
     message: &'static str,
+    diagnostic: Option<DeviceDiagnosticDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceDiagnosticDto {
+    operation: &'static str,
+    output_stream: &'static str,
+    observed_bytes: usize,
+    limit_bytes: usize,
 }
 
 impl UiError {
@@ -273,6 +283,7 @@ impl UiError {
         Self {
             code: "internal",
             message: "The device request could not be completed due to an internal error.",
+            diagnostic: None,
         }
     }
 }
@@ -314,7 +325,42 @@ impl From<DeviceError> for UiError {
         Self {
             code,
             message: error.safe_message(),
+            diagnostic: match (
+                error.operation,
+                error.output_stream,
+                error.observed_bytes,
+                error.limit_bytes,
+            ) {
+                (Some(operation), Some(output_stream), Some(observed_bytes), Some(limit_bytes)) => {
+                    Some(DeviceDiagnosticDto {
+                        operation: operation_label(operation),
+                        output_stream: match output_stream {
+                            DeviceOutputStream::Stdout => "stdout",
+                            DeviceOutputStream::Stderr => "stderr",
+                        },
+                        observed_bytes,
+                        limit_bytes,
+                    })
+                }
+                _ => None,
+            },
         }
+    }
+}
+
+fn operation_label(operation: DeviceOperationKind) -> &'static str {
+    match operation {
+        DeviceOperationKind::ListUsers => "listUsers",
+        DeviceOperationKind::ListPackages => "listPackages",
+        DeviceOperationKind::DumpPackages => "dumpPackages",
+        DeviceOperationKind::QueryLaunchers => "queryLaunchers",
+        DeviceOperationKind::ResolveApkPaths => "resolveApkPaths",
+        DeviceOperationKind::ReadApk => "readApk",
+        DeviceOperationKind::DumpApplicationPermissions => "dumpApplicationPermissions",
+        DeviceOperationKind::ReadApplicationAppOps => "readApplicationAppOps",
+        DeviceOperationKind::ReadSecureSetting => "readSecureSetting",
+        DeviceOperationKind::DumpDevicePolicy => "dumpDevicePolicy",
+        DeviceOperationKind::DumpDeviceIdle => "dumpDeviceIdle",
     }
 }
 

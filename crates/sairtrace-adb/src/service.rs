@@ -15,8 +15,8 @@ use sairtrace_core::application::{
 };
 use sairtrace_core::device::{
     AdbToolStatus, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
-    DeviceService, DeviceSession, DeviceSnapshot, DeviceState, DeviceSummary, DeviceTransport,
-    MetadataField, MetadataUnavailableReason,
+    DeviceOperationKind, DeviceOutputStream, DeviceService, DeviceSession, DeviceSnapshot,
+    DeviceState, DeviceSummary, DeviceTransport, MetadataField, MetadataUnavailableReason,
 };
 use sairtrace_core::permission::{
     AppOpsMode, ApplicationAppOp, ApplicationPermission, ApplicationPermissionReport,
@@ -48,7 +48,9 @@ const MAX_SERIAL_BYTES: usize = 128;
 const MAX_TRANSPORT_ID_BYTES: usize = 20;
 const MAX_METADATA_BYTES: usize = 128;
 const MAX_APK_PATHS: usize = 16;
-const MAX_APK_TRANSFER_BYTES: usize = 128 * 1024 * 1024;
+// Observed Chrome base + splits on the Galaxy A71 total 251,701,469 bytes.
+// The 320 MiB aggregate cap covers that package while bounding the operation.
+const MAX_APK_TRANSFER_BYTES: usize = 320 * 1024 * 1024;
 const MAX_APK_CACHE_ENTRIES: usize = 64;
 const MAX_APK_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const APK_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -748,18 +750,22 @@ impl AdbDeviceService {
         transport_id: &TransportSessionId,
         cancellation: &CancellationToken,
     ) -> Result<Vec<AndroidUser>, DeviceError> {
-        let output = self.executor.run(
-            executable,
-            AdbOperation::ListUsers {
-                serial: serial.as_str(),
-                transport_id: transport_id.as_str(),
-            },
-            cancellation,
-        )?;
+        let operation = AdbOperation::ListUsers {
+            serial: serial.as_str(),
+            transport_id: transport_id.as_str(),
+        };
+        let output = self.executor.run(executable, operation, cancellation)?;
         if !output.success {
             return Err(DeviceError::new(DeviceErrorCode::AdbCommandFailed));
         }
-        parse_users(&output.stdout)
+        parse_users(&output.stdout).map_err(|error| {
+            error.with_output_details(
+                DeviceOperationKind::ListUsers,
+                output.stdout.len(),
+                operation.max_output_bytes(),
+                DeviceOutputStream::Stdout,
+            )
+        })
     }
 
     fn read_inventory_inner(
@@ -776,19 +782,25 @@ impl AdbDeviceService {
             .find(|user| user.id == user_id)
             .ok_or_else(|| DeviceError::new(DeviceErrorCode::UserNotAvailable))?;
 
-        let package_output = self.executor.run(
-            &executable.path,
-            AdbOperation::ListPackages {
-                serial: serial.as_str(),
-                transport_id: transport_id.as_str(),
-                user_id: user_id.raw(),
-            },
-            cancellation,
-        )?;
+        let package_operation = AdbOperation::ListPackages {
+            serial: serial.as_str(),
+            transport_id: transport_id.as_str(),
+            user_id: user_id.raw(),
+        };
+        let package_output =
+            self.executor
+                .run(&executable.path, package_operation, cancellation)?;
         if !package_output.success {
             return Err(DeviceError::new(DeviceErrorCode::AdbCommandFailed));
         }
-        let packages = parse_package_list(&package_output.stdout)?;
+        let packages = parse_package_list(&package_output.stdout).map_err(|error| {
+            error.with_output_details(
+                DeviceOperationKind::ListPackages,
+                package_output.stdout.len(),
+                package_operation.max_output_bytes(),
+                DeviceOutputStream::Stdout,
+            )
+        })?;
 
         let detail_output = self.executor.run(
             &executable.path,
@@ -1121,20 +1133,26 @@ impl AdbDeviceService {
             return Ok(cached);
         }
 
-        let paths_output = self.executor.run(
-            &executable.path,
-            AdbOperation::ResolveApkPaths {
-                serial: serial.as_str(),
-                transport_id: transport_id.as_str(),
-                user_id: user_id.raw(),
-                package_id,
-            },
-            cancellation,
-        )?;
+        let paths_operation = AdbOperation::ResolveApkPaths {
+            serial: serial.as_str(),
+            transport_id: transport_id.as_str(),
+            user_id: user_id.raw(),
+            package_id,
+        };
+        let paths_output = self
+            .executor
+            .run(&executable.path, paths_operation, cancellation)?;
         if !paths_output.success {
             return Err(DeviceError::new(DeviceErrorCode::ApkNotAccessible));
         }
-        let paths = parse_apk_paths(&paths_output.stdout)?;
+        let paths = parse_apk_paths(&paths_output.stdout).map_err(|error| {
+            error.with_output_details(
+                DeviceOperationKind::ResolveApkPaths,
+                paths_output.stdout.len(),
+                paths_operation.max_output_bytes(),
+                DeviceOutputStream::Stdout,
+            )
+        })?;
         let mut labels = HashMap::<String, LocalizedApplicationLabel>::new();
         let mut base_manifest = None;
         let mut icon = ApplicationIconMetadata {
@@ -1163,7 +1181,7 @@ impl AdbDeviceService {
             if !apk_output.success {
                 return Err(DeviceError::new(DeviceErrorCode::ApkNotAccessible));
             }
-            if apk_output.stdout.len() > 64 * 1024 * 1024 {
+            if apk_output.stdout.len() > crate::process::MAX_APK_OUTPUT {
                 return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
             }
             transferred_bytes =
@@ -2347,11 +2365,12 @@ fn parse_apk_paths(bytes: &[u8]) -> Result<Vec<String>, DeviceError> {
 }
 
 fn valid_remote_apk_path(path: &str) -> bool {
-    const ROOTS: [&str; 11] = [
+    const ROOTS: [&str; 12] = [
         "/mnt/expand/",
         "/data/app/",
         "/system/app/",
         "/system/priv-app/",
+        "/system/framework/",
         "/product/app/",
         "/product/priv-app/",
         "/vendor/app/",
@@ -2753,7 +2772,21 @@ mod apk_path_tests {
     }
 
     #[test]
+    fn framework_resource_apk_path_reported_for_android_package_is_supported() {
+        let paths = parse_apk_paths(b"package:/system/framework/framework-res.apk\n")
+            .expect("Android framework package uses a framework APK path");
+        assert_eq!(paths, ["/system/framework/framework-res.apk"]);
+        assert!(!valid_remote_apk_path(
+            "/system/framework/../app/untrusted.apk"
+        ));
+    }
+
+    #[test]
     fn total_split_transfer_has_a_fixed_aggregate_cap() {
+        const OBSERVED_CHROME_APK_SET_BYTES: usize = 251_701_469;
+        const {
+            assert!(OBSERVED_CHROME_APK_SET_BYTES <= MAX_APK_TRANSFER_BYTES);
+        }
         assert_eq!(
             next_apk_transfer_total(MAX_APK_TRANSFER_BYTES - 10, 10).unwrap(),
             MAX_APK_TRANSFER_BYTES

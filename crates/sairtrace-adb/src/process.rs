@@ -11,14 +11,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sairtrace_core::device::{CancellationToken, DeviceError, DeviceErrorCode};
+use sairtrace_core::device::{
+    CancellationToken, DeviceError, DeviceErrorCode, DeviceOperationKind, DeviceOutputStream,
+};
 
 const MAX_CONTROL_OUTPUT: usize = 64 * 1024;
 const MAX_PACKAGE_LIST_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_PACKAGE_DUMP_OUTPUT: usize = 16 * 1024 * 1024;
 const MAX_LAUNCHER_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_APK_PATH_OUTPUT: usize = 16 * 1024;
-const MAX_APK_OUTPUT: usize = 64 * 1024 * 1024;
+// A Galaxy A71 Chrome base APK measured 230,592,792 bytes. This bounded cap
+// leaves room for that legitimate artifact while keeping each transfer finite.
+pub(crate) const MAX_APK_OUTPUT: usize = 256 * 1024 * 1024;
 // Bounded at 4 MiB after a legitimate Galaxy A71 Android 13 package dump measured 2.41 MiB.
 const MAX_PERMISSION_PACKAGE_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_PERMISSION_POLICY_OUTPUT: usize = 2 * 1024 * 1024;
@@ -108,6 +112,25 @@ pub(crate) enum AdbOperation<'a> {
 }
 
 impl AdbOperation<'_> {
+    const fn diagnostic_kind(self) -> Option<DeviceOperationKind> {
+        match self {
+            Self::ListUsers { .. } => Some(DeviceOperationKind::ListUsers),
+            Self::ListPackages { .. } => Some(DeviceOperationKind::ListPackages),
+            Self::DumpPackages { .. } => Some(DeviceOperationKind::DumpPackages),
+            Self::QueryLaunchers { .. } => Some(DeviceOperationKind::QueryLaunchers),
+            Self::ResolveApkPaths { .. } => Some(DeviceOperationKind::ResolveApkPaths),
+            Self::ReadApk { .. } => Some(DeviceOperationKind::ReadApk),
+            Self::DumpApplicationPermissions { .. } => {
+                Some(DeviceOperationKind::DumpApplicationPermissions)
+            }
+            Self::ReadApplicationAppOps { .. } => Some(DeviceOperationKind::ReadApplicationAppOps),
+            Self::ReadSecureSetting { .. } => Some(DeviceOperationKind::ReadSecureSetting),
+            Self::DumpDevicePolicy { .. } => Some(DeviceOperationKind::DumpDevicePolicy),
+            Self::DumpDeviceIdle { .. } => Some(DeviceOperationKind::DumpDeviceIdle),
+            Self::Version | Self::ListDevices | Self::ReadProperty { .. } => None,
+        }
+    }
+
     fn arguments(self) -> Vec<OsString> {
         match self {
             Self::Version => vec![OsString::from("version")],
@@ -383,6 +406,7 @@ impl ProcessExecutor for SystemProcessExecutor {
             operation.timeout(),
             operation.max_output_bytes(),
             stderr_limit,
+            operation.diagnostic_kind(),
             cancellation,
         )
     }
@@ -414,6 +438,7 @@ fn run_child(
         timeout,
         max_output_per_stream,
         max_output_per_stream,
+        None,
         cancellation,
     )
 }
@@ -423,6 +448,7 @@ fn run_child_with_limits(
     timeout: Duration,
     stdout_limit: usize,
     stderr_limit: usize,
+    diagnostic_operation: Option<DeviceOperationKind>,
     cancellation: &CancellationToken,
 ) -> Result<ProcessOutput, DeviceError> {
     if cancellation.is_cancelled() {
@@ -486,19 +512,55 @@ fn run_child_with_limits(
     };
 
     if let Some(code) = forced_error {
-        let _ = stdout_thread.join();
-        let _ = stderr_thread.join();
+        let stdout = stdout_thread.join().ok().and_then(Result::ok);
+        let stderr = stderr_thread.join().ok().and_then(Result::ok);
+        if code == DeviceErrorCode::OutputLimitExceeded
+            && let Some(operation) = diagnostic_operation
+        {
+            let exceeded = stdout
+                .as_ref()
+                .filter(|output| output.exceeded)
+                .map(|output| {
+                    (
+                        output.observed_bytes,
+                        output.limit_bytes,
+                        DeviceOutputStream::Stdout,
+                    )
+                })
+                .or_else(|| {
+                    stderr
+                        .as_ref()
+                        .filter(|output| output.exceeded)
+                        .map(|output| {
+                            (
+                                output.observed_bytes,
+                                output.limit_bytes,
+                                DeviceOutputStream::Stderr,
+                            )
+                        })
+                });
+            if let Some((observed_bytes, limit_bytes, stream)) = exceeded {
+                return Err(DeviceError::new(code).with_output_details(
+                    operation,
+                    observed_bytes,
+                    limit_bytes,
+                    stream,
+                ));
+            }
+        }
         return Err(DeviceError::new(code));
     }
 
     let stdout = stdout_thread
         .join()
         .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
-        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+        .bytes;
     let stderr = stderr_thread
         .join()
         .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
-        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+        .bytes;
     let status = status.map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
     Ok(ProcessOutput {
         stdout,
@@ -512,19 +574,33 @@ fn terminate(child: &mut Child) -> Result<ExitStatus, ()> {
     child.wait().map_err(|_| ())
 }
 
+struct BoundedOutput {
+    bytes: Vec<u8>,
+    observed_bytes: usize,
+    limit_bytes: usize,
+    exceeded: bool,
+}
+
 fn read_bounded<R: Read>(
     reader: R,
     limit: usize,
     exceeded: Arc<AtomicBool>,
-) -> io::Result<Vec<u8>> {
+) -> io::Result<BoundedOutput> {
     let read_limit = limit.saturating_add(1) as u64;
     let mut bytes = Vec::with_capacity(limit.min(8192));
     reader.take(read_limit).read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
+    let observed_bytes = bytes.len();
+    let exceeded_limit = observed_bytes > limit;
+    if exceeded_limit {
         exceeded.store(true, Ordering::SeqCst);
         bytes.truncate(limit);
     }
-    Ok(bytes)
+    Ok(BoundedOutput {
+        bytes,
+        observed_bytes,
+        limit_bytes: limit,
+        exceeded: exceeded_limit,
+    })
 }
 
 #[cfg(test)]
@@ -534,7 +610,9 @@ mod tests {
     use super::{
         AdbOperation, SecureSettingKey, build_adb_command, run_child, run_child_with_limits,
     };
-    use sairtrace_core::device::{CancellationToken, DeviceErrorCode};
+    use sairtrace_core::device::{
+        CancellationToken, DeviceErrorCode, DeviceOperationKind, DeviceOutputStream,
+    };
 
     const CHILD_MODE: &str = "SAIRTRACE_ADB_PROCESS_TEST_MODE";
 
@@ -698,7 +776,7 @@ mod tests {
                 path: "/data/app/a/base.apk"
             }
             .max_output_bytes(),
-            64 * 1024 * 1024
+            256 * 1024 * 1024
         );
     }
 
@@ -914,17 +992,21 @@ mod tests {
 
     #[test]
     fn bounded_output_terminates_a_child_that_exceeds_the_limit() {
-        let result = run_child(
+        let error = run_child_with_limits(
             child_command("output"),
             Duration::from_secs(3),
             1024,
+            1024,
+            Some(DeviceOperationKind::ReadApk),
             &CancellationToken::new(),
-        );
+        )
+        .expect_err("child output should exceed limit");
 
-        assert_eq!(
-            result.expect_err("child output should exceed limit").code,
-            DeviceErrorCode::OutputLimitExceeded
-        );
+        assert_eq!(error.code, DeviceErrorCode::OutputLimitExceeded);
+        assert_eq!(error.operation, Some(DeviceOperationKind::ReadApk));
+        assert_eq!(error.observed_bytes, Some(1025));
+        assert_eq!(error.limit_bytes, Some(1024));
+        assert_eq!(error.output_stream, Some(DeviceOutputStream::Stdout));
     }
 
     #[test]
@@ -934,12 +1016,18 @@ mod tests {
             Duration::from_secs(3),
             64 * 1024 * 1024,
             1024,
+            Some(DeviceOperationKind::ReadApplicationAppOps),
             &CancellationToken::new(),
         );
 
+        let error = result.expect_err("stderr is capped independently");
+        assert_eq!(error.code, DeviceErrorCode::OutputLimitExceeded);
         assert_eq!(
-            result.expect_err("stderr is capped independently").code,
-            DeviceErrorCode::OutputLimitExceeded
+            error.operation,
+            Some(DeviceOperationKind::ReadApplicationAppOps)
         );
+        assert_eq!(error.observed_bytes, Some(1025));
+        assert_eq!(error.limit_bytes, Some(1024));
+        assert_eq!(error.output_stream, Some(DeviceOutputStream::Stderr));
     }
 }

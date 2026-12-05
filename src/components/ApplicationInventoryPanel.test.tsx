@@ -154,6 +154,36 @@ describe("application inventory", () => {
     expect(readApplicationInventory).not.toHaveBeenCalled();
   });
 
+  it("shows bounded APK failure diagnostics in Advanced Mode only", async () => {
+    const user = userEvent.setup();
+    readApplicationInventory.mockResolvedValue(singleApplicationInventory());
+    readApplicationMetadata.mockRejectedValue(Object.assign(
+      new Error("ADB stopped at the output safety limit."),
+      {
+        diagnostic: {
+          operation: "readApk",
+          outputStream: "stdout",
+          observedBytes: 67_108_865,
+          limitBytes: 67_108_864,
+        },
+      },
+    ));
+    const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
+
+    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+    await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
+    await user.click(screen.getByRole("button", { name: "Read APK metadata" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Read APK bytes (ADB exec-out cat)");
+    expect(alert.textContent).toContain("Bytes observed: 67,108,865");
+    expect(alert.textContent).toContain("Safety limit: 67,108,864 bytes");
+
+    view.rerender(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="simple" />);
+    expect(screen.getByRole("alert").textContent).not.toContain("Read APK bytes (ADB exec-out cat)");
+  });
+
   it("filters packages and displays explicit unknown and no-launcher evidence", async () => {
     const user = userEvent.setup();
     readApplicationInventory.mockResolvedValue({

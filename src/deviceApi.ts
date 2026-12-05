@@ -33,10 +33,18 @@ export type DeviceMetadata = {
 
 export type SelectedDevice = { deviceId: number; revision: number };
 
+export type DeviceErrorDiagnostic = {
+  operation: string;
+  outputStream: "stdout" | "stderr";
+  observedBytes: number;
+  limitBytes: number;
+};
+
 export class DeviceApiError extends Error {
   constructor(
     readonly code: string,
     message: string,
+    readonly diagnostic?: DeviceErrorDiagnostic,
   ) {
     super(message);
     this.name = "DeviceApiError";
@@ -86,10 +94,40 @@ export function toDeviceApiError(error: unknown): DeviceApiError {
     typeof error.code === "string" &&
     typeof error.message === "string"
   ) {
-    return new DeviceApiError(error.code, error.message);
+    const diagnostic = "diagnostic" in error && isDeviceErrorDiagnostic(error.diagnostic)
+      ? error.diagnostic
+      : undefined;
+    return new DeviceApiError(error.code, error.message, diagnostic);
   }
   return new DeviceApiError(
     "internal",
     "The device request could not be completed. Refresh the connection and try again.",
   );
+}
+
+function isDeviceErrorDiagnostic(value: unknown): value is DeviceErrorDiagnostic {
+  if (typeof value !== "object" || value === null) return false;
+  const diagnostic = value as Record<string, unknown>;
+  const operations = new Set([
+    "listUsers",
+    "listPackages",
+    "dumpPackages",
+    "queryLaunchers",
+    "resolveApkPaths",
+    "readApk",
+    "dumpApplicationPermissions",
+    "readApplicationAppOps",
+    "readSecureSetting",
+    "dumpDevicePolicy",
+    "dumpDeviceIdle",
+  ]);
+  return typeof diagnostic.operation === "string" &&
+    operations.has(diagnostic.operation) &&
+    (diagnostic.outputStream === "stdout" || diagnostic.outputStream === "stderr") &&
+    Number.isSafeInteger(diagnostic.observedBytes) &&
+    Number.isSafeInteger(diagnostic.limitBytes) &&
+    (diagnostic.observedBytes as number) >= 0 &&
+    (diagnostic.observedBytes as number) <= 257 * 1024 * 1024 &&
+    (diagnostic.limitBytes as number) > 0 &&
+    (diagnostic.limitBytes as number) <= 256 * 1024 * 1024;
 }

@@ -32,7 +32,9 @@ use sairtrace_core::{
 };
 use zip::ZipArchive;
 
-const MAX_APK_BYTES: usize = 64 * 1024 * 1024;
+// Keep APK memory bounded while supporting the 230.6 MB Chrome base APK
+// measured on the Galaxy A71 Android 13 verification device.
+const MAX_APK_BYTES: usize = 256 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 10_000;
 const MAX_RESOURCE_TABLE_ENTRIES: usize = 20_000;
 const MAX_CENTRAL_DIRECTORY_BYTES: usize = 4 * 1024 * 1024;
@@ -1879,5 +1881,14 @@ application-icon-xxxhdpi:'res/mipmap-xxxhdpi/icon.webp'
             .analyze_apk(b"invalid", "com.example.app", &cancellation)
             .expect_err("cancellation takes priority");
         assert_eq!(error.code, DeviceErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn bounded_apk_size_covers_measured_chrome_base_without_unbounded_growth() {
+        const GALAXY_A71_CHROME_BASE_APK_BYTES: usize = 230_592_792;
+        const {
+            assert!(GALAXY_A71_CHROME_BASE_APK_BYTES <= MAX_APK_BYTES);
+        }
+        assert_eq!(MAX_APK_BYTES, 256 * 1024 * 1024);
     }
 }

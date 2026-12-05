@@ -340,7 +340,19 @@ export function ApplicationInventoryPanel({
         </div>
       </header>
 
-      {error ? <div className="device-error" role="alert">{error.message}</div> : null}
+      {error ? (
+        <div className="device-error" role="alert">
+          {error.message}
+          {mode === "advanced" && error.diagnostic ? (
+            <div className="permission-advanced-detail" aria-label="Technical diagnostic">
+              <span>Operation: {deviceOperationLabel(error.diagnostic.operation)}</span>
+              <span>Output stream: {error.diagnostic.outputStream}</span>
+              <span>Bytes observed: {error.diagnostic.observedBytes.toLocaleString()}</span>
+              <span>Safety limit: {error.diagnostic.limitBytes.toLocaleString()} bytes</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="inventory-profile-row">
         <label htmlFor="inventory-user">Android profile</label>
@@ -1009,6 +1021,23 @@ function observationLabel<T>(observation: { state: string; value?: T }): ReactNo
   if (observation.state === "unavailable") return "Unavailable";
   if (observation.state === "unsupported") return "Unsupported";
   return "Unknown";
+}
+
+function deviceOperationLabel(operation: string): string {
+  switch (operation) {
+    case "listUsers": return "List Android profiles";
+    case "listPackages": return "List installed packages";
+    case "dumpPackages": return "Read package manager details";
+    case "queryLaunchers": return "Query launcher activities";
+    case "resolveApkPaths": return "Resolve APK paths (pm path)";
+    case "readApk": return "Read APK bytes (ADB exec-out cat)";
+    case "dumpApplicationPermissions": return "Read package permissions (dumpsys package)";
+    case "readApplicationAppOps": return "Read AppOps modes";
+    case "readSecureSetting": return "Read profile setting";
+    case "dumpDevicePolicy": return "Read device policy data";
+    case "dumpDeviceIdle": return "Read device idle exemptions";
+    default: return "ADB inspection operation";
+  }
 }
 
 function profileLabel(user: AndroidUser): string {

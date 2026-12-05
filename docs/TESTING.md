@@ -235,21 +235,41 @@ The sanitized, non-contiguous real-device AppOps excerpt in `crates/sairtrace-ad
 | A71 profile / inventory setup | 40 B `pm list users` in 161 ms (64 KiB cap); 42,029 B package list in 175 ms (4 MiB cap); 4,691 B launcher query in 107 ms (2 MiB cap); 475 packages. |
 | Batched inventory package dump | 10,133,421 B in 1,260 ms (16 MiB cap), about 60.4% of the fixed cap. It succeeded in this run; larger inventories can still produce a partial inventory. |
 | Profile-wide permission context | Accessibility setting 2 B; notification listeners 318 B; device policy 25,012 B (2 MiB cap); always-on VPN setting 6 B; device idle 12,135 B (1 MiB cap). All completed under their bounds. |
-| APK metadata service bounds audited, not re-exercised | Existing caps remain 64 MiB per APK, up to 16 paths / 128 MiB aggregate, 10,000 ZIP entries, 4 MiB central directory/signing block, 2 MiB AAPT2 badging, 8 MiB AAPT2 resources, 20-second AAPT2 child timeout, 1 MiB icon entry and 256 KiB icon result. These parser/decompression bounds remain in force; larger legitimate apps can return limit/unavailable states. No device APK was retained or added. |
+| APK metadata bounds after targeted measurements | The authorized A71 reports a 230,592,792-byte Chrome base and 251,701,469 bytes across its six APKs. The evidence-based transfer bounds are now 256 MiB per APK and 320 MiB aggregate; ZIP/resource/image limits remain unchanged. APK data is still buffered per file, and no full device APK was retained or added. |
 
-The inventory audit found `parse_optional_output` still collapses optional package-detail/launcher output-limit, command, and parser failures into generic unavailable issues while keeping the package list. The 16 MiB inventory dump cap has about 5.9 MiB headroom over this device's measured dump; it was not changed without more device data. Typed inventory error provenance remains technical debt. APK output and archive limits are explicit and unchanged; Phase 4's separate known icon fidelity/extraction-state limitations remain. No raw response, identifier or certificate from the device was added as a fixture.
+The inventory audit found `parse_optional_output` still collapses optional package-detail/launcher output-limit, command, and parser failures into generic unavailable issues while keeping the package list. The 16 MiB inventory dump cap has about 5.9 MiB headroom over this device's measured dump; it was not changed without more device data. Typed inventory error provenance remains technical debt. APK output limits changed only to cover the measured A71 Chrome files; archive/resource/image bounds remain unchanged. Phase 4's separate icon fidelity/extraction-state limitations remain. No raw response, identifier or certificate from the device was added as a fixture.
 
 | Local verification | Result |
 | --- | --- |
 | `cargo fmt --all` and `cargo fmt --all -- --check` | Passed. |
-| `cargo test -p sairtrace-adb --locked --offline --jobs 1 -- --test-threads=1` | Passed: 63 adapter tests, zero failures. |
-| `cargo clippy --workspace --all-targets --locked --offline --jobs 1 -- -D warnings` | Passed with warnings denied. |
-| `cargo test --workspace --locked --offline --jobs 1 -- --test-threads=1` | Passed: 78 Rust unit tests total (63 ADB, 13 APK, 1 core, 1 Tauri); zero failures. Doc-test targets also passed with zero tests. |
-| `pnpm.cmd check` | Passed: ESLint, TypeScript, 26 frontend tests across 4 files, and Vite production build. |
+| `cargo fmt --all -- --check` | Passed after the targeted changes. |
+| `cargo test --workspace --locked --jobs 1 -- --test-threads=1` | Passed: 81 Rust tests total (65 ADB, 14 APK, 1 core, 1 Tauri); zero failures. Doc-test targets also passed. |
+| `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings` | Passed with warnings denied. |
+| `pnpm.cmd check` | Passed: ESLint, TypeScript, 30 frontend tests across 5 files, and Vite production build. |
 | `pnpm.cmd tauri build --debug --no-bundle` | Passed incrementally; native Windows Tauri debug executable built using the process-scoped low-memory Cargo settings and existing dependency/build caches. |
 
-All Rust build/test commands used `CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, and `CARGO_PROFILE_DEV_DEBUG=0`; Tauri build used the existing `C:\Android` SDK path. GitHub Actions were not triggered. Dependencies were not installed or reinstalled and no clean build was run. The owner should retry the existing UI flow and inspect Advanced Mode diagnostics if the Chrome limit error recurs. Phase 5 acceptance and merge authorization remain pending.
+All Rust build/test commands used `CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, and `CARGO_PROFILE_DEV_DEBUG=0`; Tauri build used the existing `C:\Android` SDK path. GitHub Actions were not triggered. Dependencies were not installed or reinstalled and no clean build was run. The native UI verification remains pending because the host-side WebView session did not expose usable page content; the owner must confirm the visible latest-build flow before Phase 5 acceptance. Phase 5 acceptance and merge authorization remain pending.
 
 ## Gate report
 
 Record exact commands, exit statuses, test counts, relevant commit, platform/tool versions, manual steps, skipped tests and blockers. A fixture pass is not a hardware pass. Release requires clean-machine setup, security review and validated supported matrix.
+
+## Phase 5 targeted desktop error trace (2026-12-05)
+
+Branch: `feature/phase-5-permission-analysis`. Work remained read-only on the authorized Samsung Galaxy A71 / Android 13 / API 33, primary user 0, with the current USB transport explicitly pinned. The transport identifier is redacted. The investigation was limited to Chrome, the Android framework package `android`, and Android Settings; it was not a broad compatibility sweep. No APK was fully transferred, no raw response was retained, and no device state was changed.
+
+| Request/response | Measured result | Diagnosis |
+| --- | ---: | --- |
+| Chrome `dumpsys package` stdout | 171,275 B / 4 MiB | Below permission-package cap. |
+| Chrome `cmd appops get --user 0` stdout | 1,499 B / 64 KiB | Below AppOps cap. |
+| Chrome base APK (`pm path` followed by read-only `ls -ln`) | 230,592,792 B | Exceeded the old 64 MiB per-APK ADB and analyzer caps. A separate pinned, read-only `exec-out cat` observation consumed exactly 67,108,865 bytes (64 MiB + 1), terminated the local ADB child after 4,162 ms, and retained no APK bytes. The complete APK was not transferred. |
+| Chrome base plus five split APKs | 251,701,469 B | Exceeded the old 128 MiB aggregate transfer cap. The revised 320 MiB aggregate bound covers this measured set; each individual file remains capped at 256 MiB. |
+| `pm path --user 0 android` stdout | 45 B / 16 KiB | Returned the framework-res APK path. `parse_apk_paths` rejected `/system/framework/` because that safe root was absent, producing `MalformedResponse` before any APK bytes were read. |
+| Android framework resource APK | 74,710,264 B | Would also have exceeded the old per-APK cap after fixing the path root; the revised 256 MiB bound covers the measured file. |
+| Android Settings base APK | 101,125,060 B | Additional selected-system-package size measurement; covered by the revised per-file bound. |
+
+The two current UI strings are consistent with the metadata action: Chrome fails on the old `ReadApk` output cap and the `android` framework package fails while parsing `ResolveApkPaths`. If the reported system application was not package `android`, its package ID/action is still needed to confirm that branch. The Chrome permission operations were measured independently and do not explain a current permission-probe limit failure. The earlier AppOps duplicate-mode issue from the Phase 5 sweep remains a separate parser regression, already covered by sanitized fixtures.
+
+The final debug executable at `target/debug/sairtrace-tauri.exe` has SHA-256 `3DCF30DAC890F2A43F01E71E7DA5AB0C90FD1041C073D85D5E4AC8E1E112016D`. The running native process path matched that executable and its window title was `SairTrace`. The UI-level reproduction requested in this follow-up remains **unverified**. A fresh WebView2 user-data directory avoided the earlier `0x800700AA` startup error. Host-side `PrintWindow` capture showed a white webview and UI Automation exposed no page controls. A separate `pnpm.cmd tauri dev` run reached a ready Vite server and created a native window, but host-side capture again showed white content; its file watcher also reported `EBUSY` for generated/locked files while Cargo was compiling. These observations do not establish what is visible on the owner's interactive desktop, and no metadata button/IPC request was issued from either window. The Chrome limit was reproduced by a bounded read-only ADB byte observation on the pinned device transport; the framework parser failure was reproduced from its sanitized 45-byte `pm path` response. The owner still needs to confirm the visible rebuilt UI flow; no UI pass is claimed.
+
+Targeted regression coverage: sanitized Galaxy A71 `pm list users` parsing; framework APK path acceptance with traversal rejection; bounded stdout/stderr accounting with exact observed `limit + 1` bytes; frontend IPC diagnostic validation rejects unknown operations and unsafe counts; APK cap assertions cover the measured Chrome archive. The native Tauri debug build passed. The Chrome APK was not fully read or analyzed on the device, and the rebuilt desktop UI flow remains unverified.

@@ -471,6 +471,16 @@ mod tests {
     }
 
     #[test]
+    fn parses_sanitized_galaxy_a71_android_13_user_response() {
+        let users = parse_users(b"Users:\n\tUserInfo{0:Owner:c13} running\n")
+            .expect("ADB pm list users response");
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].id, AndroidUserId::from_raw(0));
+        assert_eq!(users[0].kind, AndroidUserKind::Primary);
+        assert!(!format!("{users:?}").contains("Owner"));
+    }
+
+    #[test]
     fn rejects_malformed_and_duplicate_user_responses() {
         assert_eq!(
             parse_users(b"Users:\n UserInfo{bad:Owner:1}\n")
