@@ -1,6 +1,6 @@
 # ADR 0013: Phase 5 ADB output reliability
 
-- Status: Implemented in `25ae0a8` on `feature/phase-5-permission-analysis`; Phase 5 owner acceptance pending (2026-12-05).
+- Status: Implemented, owner-approved and merged with Phase 5 to `main` on 2026-12-05. Chrome's unavailable framework-owned icon is an accepted limitation.
 - Context: During manual Phase 5 acceptance, Chrome displayed an ADB response-limit error and a system application displayed an unexpected-response-format error. Permission inspection combines separate Android/OEM text probes, and losing one response must not discard successful independent evidence or turn missing data into a denial.
 - Scope: Stabilize existing read-only Phase 5 permission/AppOps probes; audit shared inventory and APK metadata bounds; preserve device/profile/session binding, cancellation, bounded child processes, and untrusted-output validation. No device mutation or threat classification.
 
@@ -36,7 +36,7 @@ On 2026-12-05, a bounded read-only sweep used the typed Rust permission service 
 - The cap adjustment covers the measured large package only, not unbounded package dumps. The inventory optional-probe error collapse and future OEM response variants remain known reliability risks.
 - The earlier Chrome package-dump cap error was separate from this metadata failure. In this targeted trace, Chrome's package dump and AppOps output were within their limits, while the APK byte-read path exceeded the old APK cap. The old cap was reproduced with an actual bounded device read that stopped at limit + 1 and retained no APK bytes.
 - This decision changes parser interpretation only for ambiguous evidence: conflicting modes become unknown. It does not change Android state, apply permission changes, perform threat scoring, or authorize Phase 6.
-- Phase 5 remains unmerged and pending owner acceptance. Stabilization implementation and verification evidence are recorded in [TESTING](../TESTING.md), [COMPATIBILITY](../COMPATIBILITY.md), and [ROADMAP](../ROADMAP.md).
+- Phase 5 and its stabilization were approved by the owner on 2026-12-05, including Chrome metadata rendering and the accepted unavailable framework icon. The Phase 5 merge and approval record are in [ROADMAP](../ROADMAP.md); verification evidence is in [TESTING](../TESTING.md) and [COMPATIBILITY](../COMPATIBILITY.md).
 
 ## APK extraction architecture/performance follow-up (2026-12-05)
 
@@ -50,7 +50,7 @@ On the authorized Galaxy A71 / Android 13, the selected-path policy read Chrome'
 
 Whole-APK transfer remains the current implementation for the selected base because AAPT2 and the file-backed archive/signature readers consume a complete local APK. APK transfer is not required for fields already supplied by inventory (such as installed version values), but AAPT2 manifest/localized-resource and signer extraction use the selected package archive. A selective remote range protocol or partial-ZIP reconstruction was not introduced: it requires additional offset/central-directory validation and device-side compatibility work, would not make AAPT2 resource-table output per-resource, and needs separate assessment. Phase 6 must not scale this path across the inventory; a future authorized design must use lazy detail reads, bounded scheduling, aggregate transfer limits, cancellation/progress and cache reuse.
 
-Regression coverage includes a sanitized Chrome-scale resource response, a target beyond the unchanged row cap, framework-reference classification, staged-file cleanup, exact stdout limit-plus-one streaming, process timeout/cancellation and session-loss behavior, plus ADB service preservation of an unavailable icon warning. The initial native rebuild was blocked by an already-running SairTrace process; after the owner authorized closing it, the incremental native debug build passed. A separate frontend regression verifies that successful label/manifest details remain rendered when icon extraction is unavailable. Phase 5 remains unapproved and unmerged; Phase 6 remains unauthorized.
+Regression coverage includes a sanitized Chrome-scale resource response, a target beyond the unchanged row cap, framework-reference classification, staged-file cleanup, exact stdout limit-plus-one streaming, process timeout/cancellation and session-loss behavior, plus ADB service preservation of an unavailable icon warning. The initial native rebuild was blocked by an already-running SairTrace process; after the owner authorized closing it, the incremental native debug build passed. A separate frontend regression verifies that successful label/manifest details remain rendered when icon extraction is unavailable. The owner approved Phase 5 and its stabilization on 2026-12-05; the framework-owned Chrome icon is an accepted limitation. Phase 6 has separate owner authorization; its implementation status is in [ROADMAP](../ROADMAP.md).
 
 ## Follow-up device and memory verification (2026-12-05)
 

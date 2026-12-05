@@ -1,6 +1,6 @@
 # ADR 0012: Read-only permission and special-access analysis
 
-- Status: Implemented and locally/real-device verified on `feature/phase-5-permission-analysis` at `d77ca1e`; owner acceptance and merge pending.
+- Status: Implemented, locally/real-device verified, owner-approved and merged to `main` on 2026-12-05. Stabilization is recorded in ADR 0013.
 - Date: 2026-12-05
 
 ## Context
@@ -50,4 +50,4 @@ The detail interface is on-demand, cancellable, searchable and filterable. Simpl
 
 ## Approval reference
 
-The owner authorized Phase 5 on 2026-12-04 for read-only permission and special-access analysis, frontend integration, automated tests and verification on the Galaxy A71 running Android 13. Permission/AppOps changes, service/admin disabling, application removal, threat scoring, Phase 6, and merging Phase 5 were excluded. On 2026-12-05 the owner reported Phase 5 acceptance was not complete and authorized a bounded reliability pass. Phase 5 approval and merge authorization remain pending; see [ADR 0013](0013-phase-five-adb-output-reliability.md).
+The owner authorized Phase 5 on 2026-12-04 for read-only permission and special-access analysis, frontend integration, automated tests and verification on the Galaxy A71 running Android 13. Permission/AppOps changes, service/admin disabling, application removal and threat scoring were excluded from Phase 5. The owner approved Phase 5, including stabilization, on 2026-12-05 after manually verifying Chrome's available APK metadata and the Android system package; the unavailable framework-owned Chrome icon was accepted. The owner authorized merge to `main`. Phase 6 was separately authorized on 2026-12-05 under its own scope; see [ADR 0013](0013-phase-five-adb-output-reliability.md) and the Phase 6 roadmap record.
