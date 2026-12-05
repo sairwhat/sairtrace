@@ -193,7 +193,7 @@ Real-device limitations: only the primary profile on one Galaxy A71 / Android 13
 
 ## Phase 5 permission analysis verification (2026-12-05)
 
-Branch: `feature/phase-5-permission-analysis`. Phase 5 was authorized on 2026-12-04 and remains unmerged pending owner approval. Rust checks used the documented process-scoped low-memory settings (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_PROFILE_DEV_DEBUG=0`), with the existing Cargo/pnpm installations and incremental target cache.
+Branch: `feature/phase-5-permission-analysis`; implementation commit `d77ca1e`. Phase 5 was authorized on 2026-12-04 and remains unmerged pending owner approval. Rust checks used the documented process-scoped low-memory settings (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_PROFILE_DEV_DEBUG=0`), with the existing Cargo/pnpm installations and incremental target cache.
 
 | Command / check | Result |
 | --- | --- |

@@ -71,7 +71,7 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 5 record
 
-- Phase / branch / commit: 5 Permission and Special Access Analysis / `feature/phase-5-permission-analysis` / implementation commit recorded in the Phase 5 verification section of [TESTING](TESTING.md); verification documentation commit pending.
+- Phase / branch / commit: 5 Permission and Special Access Analysis / `feature/phase-5-permission-analysis` / implementation `d77ca1e`; verification evidence is recorded below and in [TESTING](TESTING.md).
 - Authorization (date and scope): Owner authorized Phase 5 on 2026-12-04 for typed read-only permission inspection in the independent Rust core; requested/granted/denied/unavailable/unsupported/unknown states; supported AppOps and special-access inspection; profile boundaries; provenance; Simple/Advanced UI; cancellation, session invalidation and bounded execution; automated tests and Galaxy A71 / Android 13 verification. Permission changes, AppOps changes, disabling services/admins, removal, threat scoring and Phase 6 are excluded.
 - Implementation status: Implemented and locally/real-device verified on the feature branch; owner acceptance and merge are pending.
 - Checks and evidence: 73 Rust workspace tests, 25 frontend tests, formatting, Clippy with warnings denied, native Tauri debug build and a redacted live Galaxy A71 Android 13 service smoke passed. See [TESTING](TESTING.md).

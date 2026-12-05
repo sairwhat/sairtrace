@@ -1,6 +1,6 @@
 # ADR 0012: Read-only permission and special-access analysis
 
-- Status: Implemented and locally/real-device verified on `feature/phase-5-permission-analysis`; owner acceptance and merge pending.
+- Status: Implemented and locally/real-device verified on `feature/phase-5-permission-analysis` at `d77ca1e`; owner acceptance and merge pending.
 - Date: 2026-12-05
 
 ## Context
