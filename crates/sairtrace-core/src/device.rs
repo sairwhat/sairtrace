@@ -22,9 +22,13 @@ impl CancellationToken {
     /// while imposing an operation-local deadline.
     pub fn with_timeout(&self, timeout: Duration) -> Self {
         let now = Instant::now();
+        let local_deadline = now.checked_add(timeout).unwrap_or(now);
         Self {
             cancelled: Arc::clone(&self.cancelled),
-            deadline: Some(now.checked_add(timeout).unwrap_or(now)),
+            deadline: Some(
+                self.deadline
+                    .map_or(local_deadline, |parent| parent.min(local_deadline)),
+            ),
         }
     }
 
@@ -67,6 +71,15 @@ mod cancellation_tests {
         parent.cancel();
         assert!(child.is_cancelled());
         assert!(!child.is_timed_out());
+    }
+
+    #[test]
+    fn nested_operation_deadlines_cannot_outlive_the_scan_deadline() {
+        let scan = CancellationToken::new().with_timeout(Duration::ZERO);
+        let adb_operation = scan.with_timeout(Duration::from_secs(60));
+
+        assert!(adb_operation.is_timed_out());
+        assert!(scan.is_timed_out());
     }
 }
 
@@ -228,6 +241,10 @@ pub struct DeviceError {
     pub observed_bytes: Option<usize>,
     pub limit_bytes: Option<usize>,
     pub output_stream: Option<DeviceOutputStream>,
+    /// APK bytes streamed during a metadata request when the adapter can report them.
+    pub transfer_bytes: Option<usize>,
+    /// Largest short-lived staged APK size when the adapter can report it.
+    pub peak_staging_bytes: Option<usize>,
 }
 
 impl DeviceError {
@@ -238,6 +255,8 @@ impl DeviceError {
             observed_bytes: None,
             limit_bytes: None,
             output_stream: None,
+            transfer_bytes: None,
+            peak_staging_bytes: None,
         }
     }
 
@@ -257,6 +276,16 @@ impl DeviceError {
         self.observed_bytes = Some(observed_bytes);
         self.limit_bytes = Some(limit_bytes);
         self.output_stream = Some(output_stream);
+        self
+    }
+
+    pub const fn with_transfer_details(
+        mut self,
+        transfer_bytes: usize,
+        peak_staging_bytes: usize,
+    ) -> Self {
+        self.transfer_bytes = Some(transfer_bytes);
+        self.peak_staging_bytes = Some(peak_staging_bytes);
         self
     }
 

@@ -1671,8 +1671,277 @@ main:focus-visible {
   font-size: 10px;
 }
 
+.threat-scan-card {
+  gap: 20px;
+}
+
+.scan-progress,
+.scan-summary,
+.scan-findings,
+.scan-applications {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.scan-progress,
+.scan-summary {
+  border: 1px solid var(--st-line);
+  border-radius: 12px;
+  background: #f8fbfa;
+  padding: 14px;
+}
+
+.scan-progress-heading,
+.scan-section-heading,
+.scan-summary-heading,
+.scan-application-heading,
+.finding-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.scan-progress-heading,
+.scan-progress p,
+.scan-summary p,
+.scan-section-heading h3,
+.scan-summary-heading h3,
+.scan-findings h3,
+.scan-applications h3 {
+  margin: 0;
+}
+
+.scan-progress progress {
+  width: 100%;
+  height: 9px;
+  accent-color: #087c73;
+}
+
+.scan-progress p,
+.scan-summary p,
+.scan-application-row p,
+.finding-card p {
+  color: var(--st-ink-muted);
+  font-size: 10px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.scan-summary-heading {
+  align-items: center;
+}
+
+.scan-summary-heading h3,
+.scan-section-heading h3,
+.scan-findings h3,
+.scan-applications h3 {
+  color: var(--st-ink);
+  font-size: 15px;
+}
+
+.scan-summary-heading > strong {
+  color: #11675f;
+  white-space: nowrap;
+}
+
+.scan-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.scan-stat {
+  display: grid;
+  gap: 4px;
+  border: 1px solid #e4ecea;
+  border-radius: 9px;
+  background: #fff;
+  padding: 10px;
+}
+
+.scan-stat > span {
+  color: var(--st-ink);
+  font-size: 18px;
+  font-weight: 750;
+}
+
+.scan-stat small {
+  color: var(--st-ink-muted);
+  font-size: 9px;
+}
+
+.scan-filters {
+  grid-template-columns: minmax(220px, 1fr) minmax(190px, .7fr);
+}
+
+.scan-application-list {
+  display: grid;
+  max-height: 640px;
+  overflow: auto;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: #fff;
+  contain: content;
+}
+
+.scan-application-row {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  border-bottom: 1px solid #edf1f1;
+  padding: 12px;
+}
+
+.scan-application-row:last-child {
+  border-bottom: 0;
+}
+
+.scan-application-heading > div,
+.finding-card-heading > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.scan-application-heading strong,
+.finding-card-heading strong {
+  color: var(--st-ink);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.scan-application-heading > div > span,
+.scan-section-states,
+.scan-limitation,
+.finding-reassurance {
+  color: var(--st-ink-muted);
+  font-size: 9px;
+}
+
+.classification-badge,
+.finding-card-heading > span {
+  flex: 0 0 auto;
+  border: 1px solid #dfe8e7;
+  border-radius: 999px;
+  background: #f7faf9;
+  padding: 4px 8px;
+  color: #596d70;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.classification-badge--reviewSuggested,
+.finding-card--reviewSuggested .finding-card-heading > span {
+  border-color: #e9d9ac;
+  background: #fff9e9;
+  color: #766021;
+}
+
+.classification-badge--elevatedConcern,
+.finding-card--elevatedConcern .finding-card-heading > span {
+  border-color: #e8c4a8;
+  background: #fff2e9;
+  color: #834b21;
+}
+
+.classification-badge--highConcern,
+.finding-card--highConcern .finding-card-heading > span {
+  border-color: #e3b8b8;
+  background: #fff0f0;
+  color: #883c3c;
+}
+
+.classification-badge--noConcerningFindings {
+  border-color: #cfe5de;
+  background: #eff9f5;
+  color: #246c54;
+}
+
+.scan-inline-finding {
+  margin: 0;
+  border-left: 3px solid #c29a42;
+  padding-left: 9px;
+}
+
+.scan-limitation {
+  margin: 0;
+}
+
+.scan-evidence-details {
+  border-top: 1px solid #edf1f1;
+  padding-top: 8px;
+  color: var(--st-ink-muted);
+  font-size: 10px;
+}
+
+.scan-evidence-details summary,
+.finding-card details summary {
+  color: var(--st-ink);
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.scan-evidence-list,
+.scan-limitations {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.scan-evidence-list li {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.scan-evidence-list code,
+.finding-card code {
+  color: var(--st-ink);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.scan-evidence-list small {
+  color: var(--st-ink-muted);
+  font-size: 9px;
+}
+
+.finding-card {
+  display: grid;
+  gap: 7px;
+  border: 1px solid #e7e2d3;
+  border-radius: 10px;
+  background: #fffdf7;
+  padding: 12px;
+}
+
+.finding-card p {
+  margin: 0;
+}
+
+.finding-card details {
+  border-top: 1px solid #eee9dc;
+  padding-top: 8px;
+  color: var(--st-ink-muted);
+  font-size: 10px;
+}
+
+.scan-more {
+  justify-self: center;
+}
+
+@media (max-width: 720px) {
+  .scan-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 560px) {
-  .permission-filters {
+  .permission-filters,
+  .scan-filters {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -13,6 +13,13 @@ use sairtrace_core::application::{
     ApplicationMetadataWarningCode, ApplicationUsersSnapshot, InstalledApplication,
     InventoryCompleteness, InventoryIssue, LauncherVisibility, Observation,
 };
+use sairtrace_core::detection::{
+    ApplicationClassification, ApplicationScanResult, ConcernLevel, DetectionFinding, EvidenceCode,
+    EvidenceCollectionState, EvidenceConfidence, EvidenceFact, EvidenceFreshness,
+    EvidenceProvenance, EvidenceReliability, EvidenceSource, FindingInterpretation, ScanBudgets,
+    ScanCompletion, ScanProgress, ScanReport, ScanSectionState, ScanSkipReason, ScanStage,
+    ScanStrategy, run_scan,
+};
 use sairtrace_core::device::{
     AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
     DeviceOperationKind, DeviceOutputStream, DeviceService, DeviceSnapshot, DeviceState,
@@ -27,7 +34,7 @@ use sairtrace_core::permission::{
     SpecialAccessObservation, SpecialAccessState,
 };
 use serde::Serialize;
-use tauri::{State, async_runtime};
+use tauri::{AppHandle, Emitter, State, async_runtime};
 
 pub fn run() {
     tauri::Builder::default()
@@ -41,7 +48,8 @@ pub fn run() {
             list_application_users,
             read_application_inventory,
             read_application_metadata,
-            read_application_permissions
+            read_application_permissions,
+            run_threat_scan
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the SairTrace desktop shell");
@@ -262,6 +270,462 @@ async fn read_application_permissions(
     Ok(report.into())
 }
 
+#[tauri::command]
+async fn run_threat_scan(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    operation_id: String,
+    device_id: u64,
+    session_revision: u64,
+    user_id: u32,
+    strategy: String,
+) -> Result<ThreatScanReportDto, UiError> {
+    let strategy = parse_scan_strategy(&strategy).ok_or_else(UiError::invalid_scan_strategy)?;
+    let event_operation_id = operation_id.clone();
+    let report = run_device_operation(&state, operation_id, move |devices, cancellation| {
+        let _selection_lease = devices.lock_scan_selection()?;
+        let mut progress = move |progress: ScanProgress| {
+            let payload =
+                ThreatScanProgressDto::from_progress(event_operation_id.clone(), progress);
+            let _ = app.emit("threat-scan-progress", payload);
+        };
+        run_scan(
+            devices.as_ref(),
+            DeviceId::from_raw(device_id),
+            session_revision,
+            AndroidUserId::from_raw(user_id),
+            strategy,
+            &cancellation,
+            &mut progress,
+        )
+    })
+    .await?;
+    Ok(report.into())
+}
+
+fn parse_scan_strategy(value: &str) -> Option<ScanStrategy> {
+    match value {
+        "quick" => Some(ScanStrategy::Quick),
+        "smart" => Some(ScanStrategy::Smart),
+        "deep" => Some(ScanStrategy::Deep),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreatScanProgressDto {
+    operation_id: String,
+    device_id: u64,
+    session_revision: u64,
+    user_id: u32,
+    strategy: &'static str,
+    stage: &'static str,
+    completed: usize,
+    total: usize,
+    current_package_id: Option<String>,
+    newly_observed_findings: Vec<PackageFindingDto>,
+    apk_transfer_bytes: usize,
+}
+
+impl ThreatScanProgressDto {
+    fn from_progress(operation_id: String, progress: ScanProgress) -> Self {
+        Self {
+            operation_id,
+            device_id: progress.device_id.raw(),
+            session_revision: progress.session_revision,
+            user_id: progress.user_id.raw(),
+            strategy: scan_strategy_name(progress.strategy),
+            stage: scan_stage_name(progress.stage),
+            completed: progress.completed,
+            total: progress.total,
+            current_package_id: progress.current_package_id,
+            newly_observed_findings: progress
+                .newly_observed_findings
+                .into_iter()
+                .map(|(package_id, finding)| PackageFindingDto {
+                    package_id,
+                    finding: finding.into(),
+                })
+                .collect(),
+            apk_transfer_bytes: progress.apk_transfer_bytes,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreatScanReportDto {
+    device_id: u64,
+    session_revision: u64,
+    user_id: u32,
+    strategy: &'static str,
+    completion: &'static str,
+    coverage: ScanCoverageDto,
+    applications: Vec<ApplicationScanResultDto>,
+    findings: Vec<PackageFindingDto>,
+    generated_at_unix_ms: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanCoverageDto {
+    inventory_complete: bool,
+    total_applications: usize,
+    permission_inspected: usize,
+    metadata_inspected: usize,
+    partial_applications: usize,
+    failed_sections: usize,
+    skipped_sections: usize,
+    uninspected_applications: usize,
+    apk_transfer_bytes: usize,
+    peak_staging_bytes: usize,
+    max_concurrent_operations: usize,
+    elapsed_milliseconds: u64,
+    budget: ScanBudgetsDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanBudgetsDto {
+    max_permission_inspections: usize,
+    max_metadata_inspections: usize,
+    max_apk_transfer_bytes: usize,
+    max_staging_bytes: usize,
+    max_duration_milliseconds: u64,
+    max_concurrent_operations: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationScanResultDto {
+    package_id: String,
+    application_kind: &'static str,
+    classification: &'static str,
+    metadata_state: &'static str,
+    permission_state: &'static str,
+    metadata_skip_reason: Option<&'static str>,
+    permission_skip_reason: Option<&'static str>,
+    metadata_error: Option<&'static str>,
+    permission_error: Option<&'static str>,
+    findings: Vec<DetectionFindingDto>,
+    evidence: Vec<EvidenceFactDto>,
+    limitations: Vec<&'static str>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PackageFindingDto {
+    package_id: String,
+    finding: DetectionFindingDto,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DetectionFindingDto {
+    rule_id: &'static str,
+    concern: &'static str,
+    evidence_confidence: &'static str,
+    interpretation: &'static str,
+    title: &'static str,
+    explanation: &'static str,
+    supporting_evidence: Vec<EvidenceFactDto>,
+    context_evidence: Vec<EvidenceFactDto>,
+    counter_evidence: Vec<EvidenceFactDto>,
+    limitations: Vec<&'static str>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EvidenceFactDto {
+    code: &'static str,
+    value: String,
+    provenance: EvidenceProvenanceDto,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EvidenceProvenanceDto {
+    source: &'static str,
+    collection_state: &'static str,
+    reliability: &'static str,
+    freshness: &'static str,
+    observed_at_unix_ms: Option<u64>,
+}
+
+impl From<ScanReport> for ThreatScanReportDto {
+    fn from(report: ScanReport) -> Self {
+        let coverage = report.coverage;
+        Self {
+            device_id: report.device_id.raw(),
+            session_revision: report.session_revision,
+            user_id: report.user_id.raw(),
+            strategy: scan_strategy_name(report.strategy),
+            completion: match report.completion {
+                ScanCompletion::Complete => "complete",
+                ScanCompletion::Partial => "partial",
+                ScanCompletion::Cancelled => "cancelled",
+            },
+            coverage: ScanCoverageDto {
+                inventory_complete: coverage.inventory_complete,
+                total_applications: coverage.total_applications,
+                permission_inspected: coverage.permission_inspected,
+                metadata_inspected: coverage.metadata_inspected,
+                partial_applications: coverage.partial_applications,
+                failed_sections: coverage.failed_sections,
+                skipped_sections: coverage.skipped_sections,
+                uninspected_applications: coverage.uninspected_applications,
+                apk_transfer_bytes: coverage.apk_transfer_bytes,
+                peak_staging_bytes: coverage.peak_staging_bytes,
+                max_concurrent_operations: coverage.max_concurrent_operations,
+                elapsed_milliseconds: coverage.elapsed_milliseconds,
+                budget: coverage.budget.into(),
+            },
+            applications: report.applications.into_iter().map(Into::into).collect(),
+            findings: report
+                .findings
+                .into_iter()
+                .map(|(package_id, finding)| PackageFindingDto {
+                    package_id,
+                    finding: finding.into(),
+                })
+                .collect(),
+            generated_at_unix_ms: report.generated_at_unix_ms,
+        }
+    }
+}
+
+impl From<ScanBudgets> for ScanBudgetsDto {
+    fn from(budget: ScanBudgets) -> Self {
+        Self {
+            max_permission_inspections: budget.max_permission_inspections,
+            max_metadata_inspections: budget.max_metadata_inspections,
+            max_apk_transfer_bytes: budget.max_apk_transfer_bytes,
+            max_staging_bytes: budget.max_staging_bytes,
+            max_duration_milliseconds: budget.max_duration.as_millis().min(u64::MAX as u128) as u64,
+            max_concurrent_operations: budget.max_concurrent_operations,
+        }
+    }
+}
+
+impl From<ApplicationScanResult> for ApplicationScanResultDto {
+    fn from(result: ApplicationScanResult) -> Self {
+        Self {
+            package_id: result.package_id,
+            application_kind: application_kind_name(result.application_kind),
+            classification: application_classification_name(result.classification),
+            metadata_state: scan_section_state_name(result.metadata_state),
+            permission_state: scan_section_state_name(result.permission_state),
+            metadata_skip_reason: result.metadata_skip_reason.map(scan_skip_reason_name),
+            permission_skip_reason: result.permission_skip_reason.map(scan_skip_reason_name),
+            metadata_error: result.metadata_error.map(device_error_code_name),
+            permission_error: result.permission_error.map(device_error_code_name),
+            findings: result.findings.into_iter().map(Into::into).collect(),
+            evidence: result.evidence.into_iter().map(Into::into).collect(),
+            limitations: result.limitations,
+        }
+    }
+}
+
+impl From<DetectionFinding> for DetectionFindingDto {
+    fn from(finding: DetectionFinding) -> Self {
+        Self {
+            rule_id: finding.rule_id,
+            concern: match finding.concern {
+                ConcernLevel::ReviewSuggested => "reviewSuggested",
+                ConcernLevel::ElevatedConcern => "elevatedConcern",
+                ConcernLevel::HighConcern => "highConcern",
+            },
+            evidence_confidence: match finding.evidence_confidence {
+                EvidenceConfidence::Limited => "limited",
+                EvidenceConfidence::Moderate => "moderate",
+                EvidenceConfidence::Strong => "strong",
+            },
+            interpretation: match finding.interpretation {
+                FindingInterpretation::ConfirmedObservation => "confirmedObservation",
+                FindingInterpretation::InferredConcern => "inferredConcern",
+            },
+            title: finding.title,
+            explanation: finding.explanation,
+            supporting_evidence: finding
+                .supporting_evidence
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            context_evidence: finding
+                .context_evidence
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            counter_evidence: finding
+                .counter_evidence
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            limitations: finding.limitations,
+        }
+    }
+}
+
+impl From<EvidenceFact> for EvidenceFactDto {
+    fn from(fact: EvidenceFact) -> Self {
+        Self {
+            code: evidence_code_name(fact.code),
+            value: fact.value,
+            provenance: fact.provenance.into(),
+        }
+    }
+}
+
+impl From<EvidenceProvenance> for EvidenceProvenanceDto {
+    fn from(provenance: EvidenceProvenance) -> Self {
+        Self {
+            source: match provenance.source {
+                EvidenceSource::PackageManagerInventory => "packageManagerInventory",
+                EvidenceSource::ApkResourceExtraction => "apkResourceExtraction",
+                EvidenceSource::PackageManagerPermissions => "packageManagerPermissions",
+                EvidenceSource::AppOps => "appOps",
+                EvidenceSource::SpecialAccessSettings => "specialAccessSettings",
+            },
+            collection_state: evidence_collection_state_name(provenance.collection_state),
+            reliability: match provenance.reliability {
+                EvidenceReliability::Direct => "direct",
+                EvidenceReliability::Derived => "derived",
+                EvidenceReliability::Conflicting => "conflicting",
+                EvidenceReliability::Unknown => "unknown",
+            },
+            freshness: match provenance.freshness {
+                EvidenceFreshness::Fresh => "fresh",
+                EvidenceFreshness::Stale => "stale",
+                EvidenceFreshness::Unknown => "unknown",
+            },
+            observed_at_unix_ms: provenance.observed_at_unix_ms,
+        }
+    }
+}
+
+fn scan_strategy_name(strategy: ScanStrategy) -> &'static str {
+    match strategy {
+        ScanStrategy::Quick => "quick",
+        ScanStrategy::Smart => "smart",
+        ScanStrategy::Deep => "deep",
+    }
+}
+
+fn scan_stage_name(stage: ScanStage) -> &'static str {
+    match stage {
+        ScanStage::Inventory => "inventory",
+        ScanStage::PermissionInspection => "permissionInspection",
+        ScanStage::MetadataInspection => "metadataInspection",
+        ScanStage::Finalizing => "finalizing",
+    }
+}
+
+fn scan_section_state_name(state: ScanSectionState) -> &'static str {
+    match state {
+        ScanSectionState::Available => "available",
+        ScanSectionState::Partial => "partial",
+        ScanSectionState::Unavailable => "unavailable",
+        ScanSectionState::Unsupported => "unsupported",
+        ScanSectionState::Failed => "failed",
+        ScanSectionState::Skipped => "skipped",
+        ScanSectionState::Stale => "stale",
+        ScanSectionState::Cancelled => "cancelled",
+    }
+}
+
+fn scan_skip_reason_name(reason: ScanSkipReason) -> &'static str {
+    match reason {
+        ScanSkipReason::StrategyBudget => "strategyBudget",
+        ScanSkipReason::NoTriageIndicator => "noTriageIndicator",
+        ScanSkipReason::AggregateTransferBudget => "aggregateTransferBudget",
+        ScanSkipReason::TimeBudget => "timeBudget",
+        ScanSkipReason::Cancelled => "cancelled",
+    }
+}
+
+fn evidence_collection_state_name(state: EvidenceCollectionState) -> &'static str {
+    match state {
+        EvidenceCollectionState::Available => "available",
+        EvidenceCollectionState::Partial => "partial",
+        EvidenceCollectionState::Unavailable => "unavailable",
+        EvidenceCollectionState::Unsupported => "unsupported",
+        EvidenceCollectionState::Failed => "failed",
+        EvidenceCollectionState::Skipped => "skipped",
+        EvidenceCollectionState::Stale => "stale",
+    }
+}
+
+fn application_kind_name(kind: ApplicationKind) -> &'static str {
+    match kind {
+        ApplicationKind::System => "system",
+        ApplicationKind::UpdatedSystem => "updatedSystem",
+        ApplicationKind::ThirdParty => "thirdParty",
+        ApplicationKind::Unknown => "unknown",
+    }
+}
+
+fn application_classification_name(classification: ApplicationClassification) -> &'static str {
+    match classification {
+        ApplicationClassification::NoConcerningFindings => "noConcerningFindings",
+        ApplicationClassification::ReviewSuggested => "reviewSuggested",
+        ApplicationClassification::ElevatedConcern => "elevatedConcern",
+        ApplicationClassification::HighConcern => "highConcern",
+        ApplicationClassification::InsufficientEvidence => "insufficientEvidence",
+    }
+}
+
+fn evidence_code_name(code: EvidenceCode) -> &'static str {
+    match code {
+        EvidenceCode::ApplicationKind => "applicationKind",
+        EvidenceCode::LauncherVisibility => "launcherVisibility",
+        EvidenceCode::InstallerPackage => "installerPackage",
+        EvidenceCode::FirstInstallTime => "firstInstallTime",
+        EvidenceCode::LastUpdateTime => "lastUpdateTime",
+        EvidenceCode::ApplicationLabel => "applicationLabel",
+        EvidenceCode::ApplicationIcon => "applicationIcon",
+        EvidenceCode::RequestedPermission => "requestedPermission",
+        EvidenceCode::GrantedPermission => "grantedPermission",
+        EvidenceCode::AppOperation => "appOperation",
+        EvidenceCode::SpecialAccess => "specialAccess",
+    }
+}
+
+fn device_error_code_name(code: DeviceErrorCode) -> &'static str {
+    match code {
+        DeviceErrorCode::AdbNotFound => "adbNotFound",
+        DeviceErrorCode::InvalidAdbExecutable => "invalidAdbExecutable",
+        DeviceErrorCode::AdbCommandFailed => "adbCommandFailed",
+        DeviceErrorCode::TimedOut => "timedOut",
+        DeviceErrorCode::Cancelled => "cancelled",
+        DeviceErrorCode::OutputLimitExceeded => "outputLimitExceeded",
+        DeviceErrorCode::MalformedResponse => "malformedResponse",
+        DeviceErrorCode::UnsupportedResponseFormat => "unsupportedResponseFormat",
+        DeviceErrorCode::TooManyDevices => "tooManyDevices",
+        DeviceErrorCode::TooManyUsers => "tooManyUsers",
+        DeviceErrorCode::NoSuchDevice => "noSuchDevice",
+        DeviceErrorCode::DeviceNotReady => "deviceNotReady",
+        DeviceErrorCode::UnsupportedTransport => "unsupportedTransport",
+        DeviceErrorCode::SessionIdentityUnavailable => "sessionIdentityUnavailable",
+        DeviceErrorCode::SelectionRequired => "selectionRequired",
+        DeviceErrorCode::SelectionExpired => "selectionExpired",
+        DeviceErrorCode::AuthorizationRequired => "authorizationRequired",
+        DeviceErrorCode::UserNotAvailable => "userNotAvailable",
+        DeviceErrorCode::InventoryLimitExceeded => "inventoryLimitExceeded",
+        DeviceErrorCode::ApkToolsNotFound => "apkToolsNotFound",
+        DeviceErrorCode::InvalidPackageId => "invalidPackageId",
+        DeviceErrorCode::ApplicationNotInInventory => "applicationNotInInventory",
+        DeviceErrorCode::ApplicationInventoryStale => "applicationInventoryStale",
+        DeviceErrorCode::ApkNotAccessible => "apkNotAccessible",
+        DeviceErrorCode::ApkMalformed => "apkMalformed",
+        DeviceErrorCode::ApkLimitExceeded => "apkLimitExceeded",
+        DeviceErrorCode::BuildToolFailed => "buildToolFailed",
+        DeviceErrorCode::Busy => "busy",
+        DeviceErrorCode::InvalidOperationId => "invalidOperationId",
+        DeviceErrorCode::Internal => "internal",
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiError {
@@ -284,6 +748,14 @@ impl UiError {
         Self {
             code: "internal",
             message: "The device request could not be completed due to an internal error.",
+            diagnostic: None,
+        }
+    }
+
+    const fn invalid_scan_strategy() -> Self {
+        Self {
+            code: "invalidScanStrategy",
+            message: "Choose a supported scan strategy.",
             diagnostic: None,
         }
     }
@@ -598,6 +1070,8 @@ struct ApplicationApkMetadataDto {
     icon: ApplicationIconMetadataDto,
     manifest: ApplicationManifestMetadataDto,
     signing_certificates: ObservationDto<Vec<SigningCertificateMetadataDto>>,
+    transferred_bytes: usize,
+    peak_staging_bytes: usize,
     warnings: Vec<ApplicationMetadataWarningDto>,
 }
 
@@ -766,6 +1240,8 @@ impl From<ApplicationApkMetadata> for ApplicationApkMetadataDto {
                     })
                     .collect()
             }),
+            transferred_bytes: metadata.transferred_bytes,
+            peak_staging_bytes: metadata.peak_staging_bytes,
             warnings: metadata
                 .warnings
                 .into_iter()

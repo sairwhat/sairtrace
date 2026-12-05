@@ -6,5 +6,6 @@
 #![forbid(unsafe_code)]
 
 pub mod application;
+pub mod detection;
 pub mod device;
 pub mod permission;

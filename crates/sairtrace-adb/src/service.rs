@@ -13,6 +13,7 @@ use sairtrace_core::application::{
     ApplicationIconState, ApplicationInventory, ApplicationInventoryService,
     ApplicationMetadataService, ApplicationUsersSnapshot, LocalizedApplicationLabel, Observation,
 };
+use sairtrace_core::detection::ScanDataSource;
 use sairtrace_core::device::{
     AdbToolStatus, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
     DeviceOperationKind, DeviceOutputStream, DeviceService, DeviceSession, DeviceSnapshot,
@@ -73,15 +74,23 @@ fn cancellation_error(cancellation: &CancellationToken) -> DeviceError {
     })
 }
 
-fn next_apk_transfer_total(current: usize, next: usize) -> Result<usize, DeviceError> {
+fn next_apk_transfer_total(
+    current: usize,
+    next: usize,
+    request_limit: usize,
+) -> Result<usize, DeviceError> {
     current
         .checked_add(next)
-        .filter(|total| *total <= MAX_APK_TRANSFER_BYTES)
+        .filter(|total| *total <= request_limit.min(MAX_APK_TRANSFER_BYTES))
         .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkLimitExceeded))
 }
 
-fn remaining_apk_transfer_limit(current: usize) -> Result<usize, DeviceError> {
-    let remaining = MAX_APK_TRANSFER_BYTES
+fn remaining_apk_transfer_limit(
+    current: usize,
+    request_limit: usize,
+) -> Result<usize, DeviceError> {
+    let remaining = request_limit
+        .min(MAX_APK_TRANSFER_BYTES)
         .checked_sub(current)
         .filter(|remaining| *remaining > 0)
         .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkLimitExceeded))?;
@@ -110,6 +119,7 @@ pub struct AdbDeviceService {
     sdk_roots: Result<Vec<SdkRoot>, DeviceError>,
     executor: Arc<dyn ProcessExecutor>,
     operation_gate: Mutex<()>,
+    selection_gate: Mutex<()>,
     catalog: Mutex<CatalogState>,
     inventory_snapshots: Mutex<HashMap<InventorySnapshotKey, HashMap<String, PackageIdentity>>>,
     metadata_cache: Mutex<HashMap<MetadataCacheKey, CachedMetadata>>,
@@ -226,6 +236,7 @@ impl AdbDeviceService {
             sdk_roots,
             executor,
             operation_gate: Mutex::new(()),
+            selection_gate: Mutex::new(()),
             catalog: Mutex::new(CatalogState::default()),
             inventory_snapshots: Mutex::new(HashMap::new()),
             metadata_cache: Mutex::new(HashMap::new()),
@@ -241,6 +252,22 @@ impl AdbDeviceService {
             Err(TryLockError::WouldBlock) => Err(DeviceError::new(DeviceErrorCode::Busy)),
             Err(TryLockError::Poisoned(_)) => Err(DeviceError::new(DeviceErrorCode::Internal)),
         }
+    }
+
+    fn lock_selection_change(&self) -> Result<std::sync::MutexGuard<'_, ()>, DeviceError> {
+        match self.selection_gate.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::WouldBlock) => Err(DeviceError::new(DeviceErrorCode::Busy)),
+            Err(TryLockError::Poisoned(_)) => Err(DeviceError::new(DeviceErrorCode::Internal)),
+        }
+    }
+
+    /// Keeps the explicitly selected device session fixed for the lifetime of
+    /// a multi-step scan. Selection and refresh commands fail as Busy while
+    /// this guard is held; read operations still perform their transport-ID
+    /// checks before and after each probe.
+    pub fn lock_scan_selection(&self) -> Result<std::sync::MutexGuard<'_, ()>, DeviceError> {
+        self.lock_selection_change()
     }
 
     fn validate_tool(
@@ -481,6 +508,7 @@ impl AdbDeviceService {
 
 impl DeviceService for AdbDeviceService {
     fn refresh(&self, cancellation: &CancellationToken) -> Result<DeviceSnapshot, DeviceError> {
+        let _selection_change = self.lock_selection_change()?;
         let _operation = self.lock_operation()?;
         let result = self.refresh_inner(cancellation);
         match result {
@@ -498,6 +526,7 @@ impl DeviceService for AdbDeviceService {
         revision: u64,
         operator_authorized: bool,
     ) -> Result<DeviceSession, DeviceError> {
+        let _selection_change = self.lock_selection_change()?;
         let _operation = self.lock_operation()?;
         let mut catalog = self
             .catalog
@@ -539,6 +568,7 @@ impl DeviceService for AdbDeviceService {
     }
 
     fn clear_selection(&self) -> Result<(), DeviceError> {
+        let _selection_change = self.lock_selection_change()?;
         let mut catalog = self
             .catalog
             .lock()
@@ -1118,6 +1148,8 @@ impl AdbDeviceService {
         user_id: AndroidUserId,
         package_id: &str,
         locale: &str,
+        transfer_limit: usize,
+        staging_limit: usize,
         cancellation: &CancellationToken,
     ) -> Result<ApplicationApkMetadata, DeviceError> {
         let operation_cancellation = cancellation.with_timeout(APK_METADATA_TIMEOUT);
@@ -1149,6 +1181,8 @@ impl AdbDeviceService {
         if let Some(mut cached) = self.cached_metadata(&cache_key)? {
             cached.selected_locale =
                 select_label_locale(&cached.labels, locale).unwrap_or_else(|| locale.to_owned());
+            cached.transferred_bytes = 0;
+            cached.peak_staging_bytes = 0;
             self.verify_inventory_session(
                 &executable.path,
                 &session,
@@ -1191,6 +1225,7 @@ impl AdbDeviceService {
         let mut split_names = split_names_from_paths(&paths);
         let mut metadata_warnings = Vec::new();
         let mut transferred_bytes = 0usize;
+        let mut peak_staging_bytes = 0usize;
 
         let selected_paths = metadata_paths_for_locale(&paths, locale);
         for (index, path) in selected_paths.iter().enumerate() {
@@ -1200,7 +1235,8 @@ impl AdbDeviceService {
             if index > 0 && has_label_for_locale(&labels, locale) {
                 break;
             }
-            let remaining_limit = remaining_apk_transfer_limit(transferred_bytes)?;
+            let remaining_limit =
+                remaining_apk_transfer_limit(transferred_bytes, transfer_limit)?.min(staging_limit);
             let staged_apk = StagedApk::create()?;
             let apk_output = self
                 .executor
@@ -1215,20 +1251,76 @@ impl AdbDeviceService {
                     remaining_limit,
                     cancellation,
                 )
-                .map_err(map_apk_transfer_limit)?;
+                .map_err(|error| {
+                    let mapped = map_apk_transfer_limit(error);
+                    if mapped.code == DeviceErrorCode::ApkLimitExceeded
+                        && mapped.operation == Some(DeviceOperationKind::ReadApk)
+                        && let Some(observed) = mapped.observed_bytes
+                    {
+                        let total_observed = transferred_bytes.saturating_add(observed);
+                        return DeviceError::new(DeviceErrorCode::ApkLimitExceeded)
+                            .with_output_details(
+                                DeviceOperationKind::ReadApk,
+                                total_observed,
+                                transfer_limit.min(MAX_APK_TRANSFER_BYTES),
+                                DeviceOutputStream::Stdout,
+                            )
+                            .with_transfer_details(
+                                total_observed,
+                                peak_staging_bytes.max(observed.saturating_sub(1)),
+                            );
+                    }
+                    let staged_bytes = std::fs::metadata(staged_apk.path())
+                        .ok()
+                        .and_then(|metadata| usize::try_from(metadata.len()).ok())
+                        .unwrap_or_default();
+                    let current_bytes = mapped.observed_bytes.unwrap_or(staged_bytes);
+                    mapped.with_transfer_details(
+                        transferred_bytes.saturating_add(current_bytes),
+                        peak_staging_bytes.max(staged_bytes),
+                    )
+                })?;
             if !apk_output.success {
-                return Err(DeviceError::new(DeviceErrorCode::ApkNotAccessible));
+                return Err(DeviceError::new(DeviceErrorCode::ApkNotAccessible)
+                    .with_transfer_details(
+                        transferred_bytes.saturating_add(apk_output.observed_bytes),
+                        peak_staging_bytes.max(apk_output.observed_bytes),
+                    ));
             }
             if apk_output.observed_bytes > crate::process::MAX_APK_OUTPUT {
-                return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
+                return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded)
+                    .with_transfer_details(
+                        transferred_bytes.saturating_add(apk_output.observed_bytes),
+                        peak_staging_bytes.max(apk_output.observed_bytes),
+                    ));
             }
-            transferred_bytes =
-                next_apk_transfer_total(transferred_bytes, apk_output.observed_bytes)?;
-            let analysis =
-                self.apk_analyzer
-                    .analyze_apk_file(staged_apk.path(), package_id, cancellation)?;
+            transferred_bytes = match next_apk_transfer_total(
+                transferred_bytes,
+                apk_output.observed_bytes,
+                transfer_limit,
+            ) {
+                Ok(total) => total,
+                Err(error) => {
+                    return Err(error.with_transfer_details(
+                        transferred_bytes.saturating_add(apk_output.observed_bytes),
+                        peak_staging_bytes.max(apk_output.observed_bytes),
+                    ));
+                }
+            };
+            peak_staging_bytes = peak_staging_bytes.max(apk_output.observed_bytes);
+            let analysis = match self.apk_analyzer.analyze_apk_file(
+                staged_apk.path(),
+                package_id,
+                cancellation,
+            ) {
+                Ok(analysis) => analysis,
+                Err(error) => {
+                    return Err(error.with_transfer_details(transferred_bytes, peak_staging_bytes));
+                }
+            };
             if cancellation.is_cancelled() {
-                return Err(cancellation_error(cancellation));
+                return Err(cancellation_error(cancellation)
+                    .with_transfer_details(transferred_bytes, peak_staging_bytes));
             }
             if index == 0 {
                 base_manifest = Some(analysis.manifest.clone());
@@ -1298,6 +1390,8 @@ impl AdbDeviceService {
             icon,
             manifest,
             signing_certificates,
+            transferred_bytes,
+            peak_staging_bytes,
             warnings: metadata_warnings,
         };
         self.cache_metadata(cache_key, metadata.clone())?;
@@ -2334,7 +2428,14 @@ impl ApplicationMetadataService for AdbDeviceService {
         cancellation: &CancellationToken,
     ) -> Result<ApplicationApkMetadata, DeviceError> {
         let _operation = self.lock_operation()?;
-        let result = self.read_metadata_inner(user_id, package_id, locale, cancellation);
+        let result = self.read_metadata_inner(
+            user_id,
+            package_id,
+            locale,
+            MAX_APK_TRANSFER_BYTES,
+            crate::process::MAX_APK_OUTPUT,
+            cancellation,
+        );
         if result.as_ref().is_err_and(|error| {
             matches!(
                 error.code,
@@ -2344,6 +2445,125 @@ impl ApplicationMetadataService for AdbDeviceService {
             self.invalidate_selection();
         }
         result
+    }
+}
+
+impl ScanDataSource for AdbDeviceService {
+    fn validate_selected_session(
+        &self,
+        expected_device_id: DeviceId,
+        expected_session_revision: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<(), DeviceError> {
+        if cancellation.is_cancelled() {
+            return Err(cancellation_error(cancellation));
+        }
+        let catalog = self
+            .catalog
+            .lock()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+        let Some(session) = catalog.selected.as_ref() else {
+            return Err(DeviceError::new(DeviceErrorCode::SelectionRequired));
+        };
+        if session.device_id != expected_device_id
+            || session.revision != expected_session_revision
+            || session.revision != catalog.revision
+        {
+            return Err(DeviceError::new(DeviceErrorCode::SelectionExpired));
+        }
+        if !session.operator_authorized() {
+            return Err(DeviceError::new(DeviceErrorCode::AuthorizationRequired));
+        }
+        let Some(device) = catalog
+            .devices
+            .iter()
+            .find(|device| device.summary.id == expected_device_id)
+        else {
+            return Err(DeviceError::new(DeviceErrorCode::SelectionExpired));
+        };
+        if device.summary.state != DeviceState::Ready {
+            return Err(DeviceError::new(DeviceErrorCode::DeviceNotReady));
+        }
+        if !matches!(
+            device.summary.transport,
+            DeviceTransport::Usb | DeviceTransport::Emulator
+        ) {
+            return Err(DeviceError::new(DeviceErrorCode::UnsupportedTransport));
+        }
+        if device.transport_id.is_none() {
+            return Err(DeviceError::new(
+                DeviceErrorCode::SessionIdentityUnavailable,
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_inventory(
+        &self,
+        user_id: AndroidUserId,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplicationInventory, DeviceError> {
+        ApplicationInventoryService::read_application_inventory(self, user_id, cancellation)
+    }
+
+    fn read_permissions(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplicationPermissionReport, DeviceError> {
+        ApplicationPermissionService::read_application_permissions(
+            self,
+            user_id,
+            package_id,
+            cancellation,
+        )
+    }
+
+    fn read_metadata_with_budget(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        locale: &str,
+        max_transfer_bytes: usize,
+        max_staging_bytes: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplicationApkMetadata, DeviceError> {
+        let _operation = self.lock_operation()?;
+        let result = self.read_metadata_inner(
+            user_id,
+            package_id,
+            locale,
+            max_transfer_bytes,
+            max_staging_bytes,
+            cancellation,
+        );
+        if result.as_ref().is_err_and(|error| {
+            matches!(
+                error.code,
+                DeviceErrorCode::SelectionExpired | DeviceErrorCode::DeviceNotReady
+            )
+        }) {
+            self.invalidate_selection();
+        }
+        result
+    }
+
+    fn validate_session(
+        &self,
+        device_id: DeviceId,
+        session_revision: u64,
+        user_id: AndroidUserId,
+        cancellation: &CancellationToken,
+    ) -> Result<(), DeviceError> {
+        let snapshot = ApplicationInventoryService::list_application_users(self, cancellation)?;
+        if snapshot.device_id != device_id || snapshot.session_revision != session_revision {
+            return Err(DeviceError::new(DeviceErrorCode::SelectionExpired));
+        }
+        if !snapshot.users.iter().any(|user| user.id == user_id) {
+            return Err(DeviceError::new(DeviceErrorCode::UserNotAvailable));
+        }
+        Ok(())
     }
 }
 
@@ -2902,22 +3122,27 @@ mod apk_path_tests {
             assert!(OBSERVED_CHROME_APK_SET_BYTES <= MAX_APK_TRANSFER_BYTES);
         }
         assert_eq!(
-            next_apk_transfer_total(MAX_APK_TRANSFER_BYTES - 10, 10).unwrap(),
+            next_apk_transfer_total(MAX_APK_TRANSFER_BYTES - 10, 10, MAX_APK_TRANSFER_BYTES)
+                .unwrap(),
             MAX_APK_TRANSFER_BYTES
         );
         assert_eq!(
-            next_apk_transfer_total(MAX_APK_TRANSFER_BYTES - 10, 11)
+            next_apk_transfer_total(MAX_APK_TRANSFER_BYTES - 10, 11, MAX_APK_TRANSFER_BYTES)
                 .expect_err("aggregate byte cap")
                 .code,
             DeviceErrorCode::ApkLimitExceeded
         );
-        assert_eq!(remaining_apk_transfer_limit(0).unwrap(), 256 * 1024 * 1024);
         assert_eq!(
-            remaining_apk_transfer_limit(MAX_APK_TRANSFER_BYTES - 10).unwrap(),
+            remaining_apk_transfer_limit(0, MAX_APK_TRANSFER_BYTES).unwrap(),
+            256 * 1024 * 1024
+        );
+        assert_eq!(
+            remaining_apk_transfer_limit(MAX_APK_TRANSFER_BYTES - 10, MAX_APK_TRANSFER_BYTES)
+                .unwrap(),
             10
         );
         assert_eq!(
-            remaining_apk_transfer_limit(MAX_APK_TRANSFER_BYTES)
+            remaining_apk_transfer_limit(MAX_APK_TRANSFER_BYTES, MAX_APK_TRANSFER_BYTES)
                 .expect_err("no transfer budget remains")
                 .code,
             DeviceErrorCode::ApkLimitExceeded

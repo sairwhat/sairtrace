@@ -4,14 +4,16 @@ import { NavigationIcon, type NavigationIconName } from "./components/Navigation
 import { StatePanel } from "./components/StatePanel";
 import { DevicePanel } from "./components/DevicePanel";
 import { ApplicationInventoryPanel } from "./components/ApplicationInventoryPanel";
+import { ThreatScanPanel } from "./components/ThreatScanPanel";
 import type { DeviceSessionView } from "./components/DevicePanel";
 
-type ViewId = "overview" | "inventory" | "trace" | "history";
+type ViewId = "overview" | "inventory" | "detection" | "trace" | "history";
 type ViewingMode = "simple" | "advanced";
 
 const views: Array<{ id: ViewId; label: string; icon: NavigationIconName }> = [
   { id: "overview", label: "Overview", icon: "overview" },
   { id: "inventory", label: "App inventory", icon: "inventory" },
+  { id: "detection", label: "Threat detection", icon: "detection" },
   { id: "trace", label: "Activity trace", icon: "trace" },
   { id: "history", label: "History", icon: "history" },
 ];
@@ -33,6 +35,12 @@ const viewContent: Record<
       "Review installed packages and the information Android reports for the selected profile.",
     stateTitle: "Select a device to inspect applications",
     stateDescription: "Choose an authorized device on Overview, then return here to load its read-only inventory.",
+  },
+  detection: {
+    title: "Threat detection",
+    description: "Review deterministic, read-only indicators with their evidence and inspection coverage.",
+    stateTitle: "Select a device to scan applications",
+    stateDescription: "Choose an authorized device on Overview, then run a bounded scan for its selected Android profile.",
   },
   trace: {
     title: "Activity trace",
@@ -109,7 +117,7 @@ export function App() {
             <p>Device inspection requires authorization and explicit selection.</p>
           </div>
         </section>
-        <p className="sidebar-version">DESKTOP · PHASE 5</p>
+        <p className="sidebar-version">DESKTOP · PHASE 6</p>
       </aside>
 
       <main className="main-content" id="main-content" tabIndex={-1}>
@@ -172,6 +180,14 @@ export function App() {
                   sessionRevision={deviceSession.revision}
                 />
               ) : null}
+              {activeView === "detection" ? (
+                <ThreatScanPanel
+                  deviceId={deviceSession.selectedDeviceId}
+                  key={sessionKey}
+                  mode={mode}
+                  sessionRevision={deviceSession.revision}
+                />
+              ) : null}
               {activeView === "trace" || activeView === "history" ? (
                 <StatePanel
                   description={currentContent.stateDescription}
@@ -188,7 +204,7 @@ export function App() {
 
           <footer className="page-footer">
             <span className="footer-mark" aria-hidden="true">S</span>
-            <span>Phase 5 adds read-only permission and special access analysis for a selected application and profile.</span>
+            <span>Phase 6 adds bounded, explainable threat assessment. All device operations remain read-only.</span>
           </footer>
         </div>
       </main>
@@ -253,7 +269,7 @@ function SimpleAssurances() {
         </li>
         <li>
           <span className="assurance-check" aria-hidden="true">✓</span>
-          <span><strong>Inspects applications read-only</strong><small>No threat scoring, permission changes, disabling, or removal.</small></span>
+          <span><strong>Runs explainable screening</strong><small>No automatic verdicts, permission changes, disabling, or removal.</small></span>
         </li>
       </ul>
       <div className="card-footnote">
@@ -267,7 +283,7 @@ function SimpleAssurances() {
 function BuildDetails() {
   const details = [
     { label: "Device adapter", value: "Independent Rust ADB adapter" },
-    { label: "Typed desktop commands", value: "5, least privilege" },
+    { label: "Typed desktop commands", value: "Operation-specific" },
     { label: "ADB discovery", value: "Validated SDK locations" },
     { label: "Device operations", value: "Read only, selected target" },
   ];

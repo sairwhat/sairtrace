@@ -58,7 +58,7 @@ describe("SairTrace desktop shell", () => {
     expect(advanced.getAttribute("aria-pressed")).toBe("true");
     expect(simple.getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByRole("heading", { name: "Implementation details" })).toBeTruthy();
-    expect(screen.getByText("5, least privilege")).toBeTruthy();
+    expect(screen.getByText("Operation-specific")).toBeTruthy();
   });
 
   it("explains explicit selection and read-only inspection", () => {
@@ -80,5 +80,15 @@ describe("SairTrace desktop shell", () => {
     expect(screen.getByRole("status").textContent).toContain("No history has been recorded");
     expect(screen.getByRole("status").textContent).toContain("No scan or activity history is stored.");
     expect(screen.getByRole("status").textContent).toContain("Local history is not implemented.");
+  });
+
+  it("requires an explicitly selected device before showing threat scan results", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Threat detection" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Threat detection" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Select an authorized device to scan" })).toBeTruthy();
+    expect(screen.queryByText(/Review suggested|Elevated concern|High concern/)).toBeNull();
   });
 });

@@ -1,34 +1,66 @@
-# Detection and activity tracing
+# Detection engine
 
-## Evidence model
+Phase 6 implements deterministic review indicators in `sairtrace-core`. The engine does not assign malware probabilities, calculate a numeric risk score, or claim malware-detection accuracy. It does not send device data over a network and does not change device state.
 
-Separate observations (facts as seen by a particular probe) from inferences (rule findings). Each observation carries source, time, target user, status and diagnostic reason. Each finding includes rule ID/version, supporting and counter-evidence, strength and explanation. Unknown, stale, unavailable and conflicting evidence remain explicit. No missing data counts as a negative detection or clean result.
+## Evidence pipeline
 
-Proposed display categories: `No indicators observed` (within coverage only), `Review suggested`, `Elevated suspicion`, `Known threat match` (only if reliable, specific reputation evidence later supports it), `Inconclusive`. No numerical malware probability or arbitrary confidence percentages. Final thresholds require Phase 6 approval and fixture validation. Protection status is independent of suspicion and always dominates removal eligibility.
+The scan pipeline has separate stages:
 
-| Rule candidate | Evidence | Caveat |
+1. **Collection** reads a selected profile's package inventory, then a bounded subset of per-package permission and APK metadata. The ADB adapter reports section outcomes without exposing raw command output.
+2. **Normalization** converts package-manager, APK-resource, permission, AppOps, and special-access observations into bounded evidence facts. Each fact carries source, collection state, reliability, freshness, and host observation time.
+3. **Rule evaluation** applies stable, versioned identifiers to facts that meet explicit evidence requirements.
+4. **Contextual assessment** attaches neutral application-kind, launcher, source, and install-time context. Context is not treated as proof of trust or threat.
+5. **Finding generation** returns sorted, deterministic findings with supporting facts, concern level, and evidence confidence.
+
+Direct observations are kept distinct from inferred concerns. A parser failure, unavailable tool, unsupported response, skipped inspection, stale session, or unknown value cannot establish that an icon is absent or that a permission is denied. A framework-owned icon warning such as Chrome's is not a missing-icon observation. A configured always-on VPN is not treated as proof that its tunnel is active. Special services and administrators count as package-scoped active only when the reported component belongs to that package.
+
+## Rules in this implementation
+
+| Rule ID | Evidence required | Concern and interpretation |
 | --- | --- | --- |
-| META-01 | Resolved label empty/whitespace/invisible characters | Unresolved locale/resource is different; legitimate blank labels exist |
-| META-02 | Resolved icon visually transparent or effectively blank | Adaptive icon layers, density, theme and decoding can affect appearance; missing is distinct |
-| META-03 | No enabled launcher entry for selected user | Legitimate services, plugins, disabled apps and work profiles |
-| ID-01 | Label resembles OS component but identity differs from trusted reference | Names and package prefixes are not proof; signer rotation and OEM differences |
-| SRC-01 | Observable install source and recent installation | Sideloading is not malware; unknown source is not automatically suspicious |
-| PER-01 | Granted overlay/app-op or enabled accessibility capability | Legitimate use is common; declared permissions alone insufficient |
-| TRACE-01 | Observable package/window/activity correlates with incident | Foreground may belong to browser, system UI or victim app; attribution uncertain |
-| REP-01 | Exact hash or verified specific signer match from vetted source | Optional later; stale, broad or conflicting matches need review |
+| `SAIRTRACE-COMB-001/v1` | Confirmed blank/whitespace-only label, confirmed missing/fully transparent icon, and at least one package-scoped enabled special access | Review suggested; inferred combination, not a malware verdict |
+| `SAIRTRACE-COMB-002/v1` | A requested sensitive permission explicitly reported granted, plus enabled overlay access and an enabled accessibility service for the package | Elevated concern; these capabilities can be legitimate and must be checked against the app's purpose |
+| `SAIRTRACE-COMB-003/v1` | The confirmed blank-label/icon pair plus package-scoped enabled accessibility and device-administrator components | High concern; prompt manual review, not a malware verdict |
+| `SAIRTRACE-SRC-001/v1` | Explicit `com.android.shell` installer, a valid first-install timestamp within the recent-install window, a granted sensitive permission, and an enabled package-scoped special access | Review suggested; ADB development and administrator setup can create this pattern |
 
-APK identity: Phase 4 reads the base and accessible split APKs and extracts descriptive certificate fields; it does not verify signatures, establish trust, or compute a verified signer verdict. Any later signature-verification requirement must use apksigner or a reviewed equivalent and record the exact verification result. Preserve label/resource locale and resolution context. Tool failures do not imply malware. Do not execute code or use untrusted package metadata as a file path. Rules are deterministic, versioned and tested with positive/negative controls; changes reviewed by owner. Missing, blank or transparent names/icons alone remain neutral observations and must not be scored as malicious.
+The recent-install comparison uses a 28-day window with up to two calendar days of margin for device/host timezone differences. Invalid or unavailable timestamps do not match the rule. The sensitive permission set is an explicit list in core code. Installer identity, recency, sideloading/unknown source, system status, certificate descriptions, sensitive permission requests, and absent launcher activities are context or observations only; none is independently a threat finding. A blank label or missing/transparent icon alone is neutral.
 
-Phase 5 exposes requested/granted permission evidence, AppOps modes and supported special-access observations for manual review. It does not evaluate the PER-01 candidate as a rule, assign risk, or classify an application as malicious. A declared capability, enabled access, default AppOps mode, missing result or unknown state is not by itself a threat finding.
+The normalizer only confirms a missing/transparent icon when metadata extraction succeeded for that resource and no icon-specific extraction warning explains the value. An unavailable icon, an unsupported format, an output/resource limit, or an extraction failure stays distinct and never satisfies a concealment rule. APK signing-certificate fields remain descriptive and do not establish cryptographic validity or trust.
 
-## Guided trace
+## Classifications and coverage
 
-1. User explicitly starts a bounded session on selected authorized device/user and reproduces issue.
-2. Collect only necessary diagnostic fields from supported activity/window/system sources (e.g. capability-gated `dumpsys`, narrowly scoped logs if available). Avoid screenshots, accessibility capture, private messages and unrestricted raw logs. Process sensitive output transiently and redact before retention.
-3. User marks incident time; normalize timestamps and correlate candidate observations in a bounded window. Distinguish foreground ownership, overlay clues and launch association; none necessarily proves who caused an ad.
-4. Present candidate packages, exact supporting evidence, alternative explanations and coverage; no evidence yields inconclusive. User can inspect candidates and separately choose safe action.
-5. Stop on cancel, disconnect, app exit or session timeout. Proposed default session cap 5 minutes, to validate in Phase 7. No monitoring outside explicit session.
+Concern and evidence confidence are independent. Coverage is reported at scan level and by application section; confidence describes the cited observations, not confidence that an app is malicious.
 
-## Evaluation
+| Classification | Criteria |
+| --- | --- |
+| **High concern** | At least one high-concern rule matched |
+| **Elevated concern** | No high rule matched and at least one elevated rule matched |
+| **Review suggested** | No higher concern matched and at least one review rule matched |
+| **No concerning findings** | No rule matched and this application's metadata and permission sections are both complete |
+| **Insufficient evidence** | No rule matched and at least one required section is partial, failed, unavailable, unsupported, skipped, stale, or cancelled |
 
-Use benign fixture apps and representative legitimate apps; measure false positives and detection coverage separately. Test normal browser notifications, system UI, accessibility tools, overlay utilities, missing metadata and competing activity. Real adware attribution is best effort; no blanket guarantee of source identification. Do not introduce AI or YARA-X until independently justified and approved.
+When a rule matches against partial but direct evidence, the finding is retained with that section's provenance and a separate coverage status. A scan marked partial or cancelled never becomes a clean result. `No concerning findings` means only that configured rules did not match the collected evidence; it does not establish safety. Skipped, failed, partial, and uninspected counts remain visible.
+
+## Scan strategies and resource budgets
+
+Smart Scan is the default. It reads inventory first, selects a bounded permission subset, then requests APK metadata only for packages with selected permission combinations. Cached APK metadata is reused under the existing session/profile/package/version/update-time key; completed scan findings themselves are not cached. The inventory and permission probes remain read-only.
+
+| Strategy | Permission attempts | APK metadata attempts | Aggregate APK transfer | Peak staged APK | Collection deadline | Concurrent operations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quick | 0 | 0 | 0 B | 0 B | 1 minute | 1 |
+| Smart (default) | 12 | 4 | 256 MiB | 256 MiB | 6 minutes | 1 |
+| Deep | 48 | 12 | 768 MiB | 256 MiB | 15 minutes | 1 |
+
+These are scan-wide limits. The ADB/APK service also retains its independent per-file, per-request, parser, and timeout bounds. Transfer bytes include bytes observed before a failed bounded read; the reader reserves its one-byte over-limit sentinel inside the remaining scan allowance. The core rejects a metadata source result that reports transfer or staging above the allowance. Operations are scheduled sequentially because the device service serializes access. Metadata reads reuse the bounded file-backed APK cache and do not download every installed package during routine scans.
+
+Progress includes phase, attempted count, current package, and observed APK bytes. Cancellation stops scheduling and returns only session-bound partial results. The scan holds a selection lease so refresh/selection cannot retarget it; each ADB probe also checks the selected serial and transport ID. The command carries the expected device ID and session revision, which are verified before inventory reads. A result from a changed device/profile session is discarded. A completed scan can still have substantial uninspected coverage.
+
+## Presentation
+
+Simple Mode explains why a finding warrants review in ordinary language and says it is not a malware verdict. Advanced Mode exposes the rule ID, supporting observations, neutral context, source, reliability, freshness, collection state, observation time, evidence confidence, and section errors/coverage. Package names remain visible when metadata cannot be resolved. Neither view offers mutation or remediation actions in Phase 6.
+
+## Limitations and evaluation
+
+Rules identify combinations that may warrant review; they do not establish intent, malware family, or causal behavior. Android/OEM output, user-profile visibility, shared UID AppOps, inaccessible services, APK resource extraction, and device policy can limit evidence. The rule set has regression and benign-control tests, but there is no validated detection-accuracy dataset or false-positive rate. See [TESTING](TESTING.md), [COMPATIBILITY](COMPATIBILITY.md), [ARCHITECTURE](ARCHITECTURE.md), and [ADR 0014](adr/0014-phase-six-threat-detection.md).
+
+Live activity tracing is a separate future phase and requires its own approval, privacy review, controlled fixtures, bounded session policy, and explicit stop behavior. Permission/AppOps modifications, disabling, quarantine, uninstallation, and automatic remediation remain out of scope.

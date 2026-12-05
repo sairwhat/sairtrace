@@ -426,6 +426,35 @@ fn simulated_device_states_are_parsed_without_exposing_serials() {
 }
 
 #[test]
+fn scan_selection_lease_prevents_retargeting_until_scan_finishes() {
+    let fixture = service_with([
+        version_reply(),
+        device_list_reply("USB-A device transport_id:1 product:panther model:Pixel_8\n"),
+    ]);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("synthetic ADB response should parse");
+    let selected_device = snapshot.devices[0].id;
+    let selection_lease = fixture
+        .service
+        .lock_scan_selection()
+        .expect("one scan can pin the selected session");
+
+    let error = fixture
+        .service
+        .select(selected_device, snapshot.revision, true)
+        .expect_err("device selection cannot change during a scan");
+    assert_eq!(error.code, DeviceErrorCode::Busy);
+
+    drop(selection_lease);
+    fixture
+        .service
+        .select(selected_device, snapshot.revision, true)
+        .expect("selection can proceed after the scan releases its lease");
+}
+
+#[test]
 fn selection_requires_a_current_ready_device_and_explicit_operator_authorization() {
     let fixture = service_with([
         version_reply(),

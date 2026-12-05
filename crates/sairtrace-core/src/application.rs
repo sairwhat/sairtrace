@@ -213,6 +213,10 @@ pub struct ApplicationApkMetadata {
     /// Certificate fields are descriptive. Their presence does not imply that
     /// the APK signature was cryptographically verified or trusted.
     pub signing_certificates: Observation<Vec<SigningCertificateMetadata>>,
+    /// APK bytes streamed during this request; cache hits report zero.
+    pub transferred_bytes: usize,
+    /// Largest staged APK size during this request. Operations are sequential.
+    pub peak_staging_bytes: usize,
     /// Non-fatal extraction limits. Independent metadata fields remain usable.
     pub warnings: Vec<ApplicationMetadataWarning>,
 }
