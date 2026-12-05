@@ -181,6 +181,25 @@ pub struct SigningCertificateMetadata {
     pub sha256_fingerprint: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplicationMetadataWarningCode {
+    IconResourceOutputLimit,
+    IconResourceScanLimit,
+    IconAssetLimit,
+    IconFrameworkResourceUnavailable,
+    IconResourceFormatUnsupported,
+    IconAssetUnavailable,
+}
+
+/// A bounded extraction step affected this metadata section. `observed` is
+/// present only when the analyzer can report a trustworthy count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplicationMetadataWarning {
+    pub code: ApplicationMetadataWarningCode,
+    pub observed: Option<u64>,
+    pub limit: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationApkMetadata {
     pub device_id: DeviceId,
@@ -194,6 +213,8 @@ pub struct ApplicationApkMetadata {
     /// Certificate fields are descriptive. Their presence does not imply that
     /// the APK signature was cryptographically verified or trusted.
     pub signing_certificates: Observation<Vec<SigningCertificateMetadata>>,
+    /// Non-fatal extraction limits. Independent metadata fields remain usable.
+    pub warnings: Vec<ApplicationMetadataWarning>,
 }
 
 pub trait ApplicationMetadataService: Send + Sync {

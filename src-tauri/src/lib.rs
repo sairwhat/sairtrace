@@ -9,8 +9,9 @@ use sairtrace_adb::AdbDeviceService;
 use sairtrace_core::application::{
     AndroidUser, AndroidUserId, AndroidUserKind, ApplicationApkMetadata, ApplicationEnabledState,
     ApplicationIconState, ApplicationInventory, ApplicationInventoryService, ApplicationKind,
-    ApplicationLabelState, ApplicationMetadataService, ApplicationUsersSnapshot,
-    InstalledApplication, InventoryCompleteness, InventoryIssue, LauncherVisibility, Observation,
+    ApplicationLabelState, ApplicationMetadataService, ApplicationMetadataWarning,
+    ApplicationMetadataWarningCode, ApplicationUsersSnapshot, InstalledApplication,
+    InventoryCompleteness, InventoryIssue, LauncherVisibility, Observation,
 };
 use sairtrace_core::device::{
     AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
@@ -579,6 +580,14 @@ struct SigningCertificateMetadataDto {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ApplicationMetadataWarningDto {
+    code: &'static str,
+    observed: Option<u64>,
+    limit: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ApplicationApkMetadataDto {
     device_id: u64,
     session_revision: u64,
@@ -589,6 +598,7 @@ struct ApplicationApkMetadataDto {
     icon: ApplicationIconMetadataDto,
     manifest: ApplicationManifestMetadataDto,
     signing_certificates: ObservationDto<Vec<SigningCertificateMetadataDto>>,
+    warnings: Vec<ApplicationMetadataWarningDto>,
 }
 
 impl<T> From<Observation<T>> for ObservationDto<T> {
@@ -756,6 +766,34 @@ impl From<ApplicationApkMetadata> for ApplicationApkMetadataDto {
                     })
                     .collect()
             }),
+            warnings: metadata
+                .warnings
+                .into_iter()
+                .map(
+                    |warning: ApplicationMetadataWarning| ApplicationMetadataWarningDto {
+                        code: match warning.code {
+                            ApplicationMetadataWarningCode::IconResourceOutputLimit => {
+                                "iconResourceOutputLimit"
+                            }
+                            ApplicationMetadataWarningCode::IconResourceScanLimit => {
+                                "iconResourceScanLimit"
+                            }
+                            ApplicationMetadataWarningCode::IconAssetLimit => "iconAssetLimit",
+                            ApplicationMetadataWarningCode::IconFrameworkResourceUnavailable => {
+                                "iconFrameworkResourceUnavailable"
+                            }
+                            ApplicationMetadataWarningCode::IconResourceFormatUnsupported => {
+                                "iconResourceFormatUnsupported"
+                            }
+                            ApplicationMetadataWarningCode::IconAssetUnavailable => {
+                                "iconAssetUnavailable"
+                            }
+                        },
+                        observed: warning.observed,
+                        limit: warning.limit,
+                    },
+                )
+                .collect(),
         }
     }
 }

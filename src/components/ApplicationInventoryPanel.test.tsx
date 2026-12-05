@@ -184,6 +184,52 @@ describe("application inventory", () => {
     expect(screen.getByRole("alert").textContent).not.toContain("Read APK bytes (ADB exec-out cat)");
   });
 
+  it("keeps successful APK details when bounded icon extraction is unavailable", async () => {
+    const user = userEvent.setup();
+    readApplicationInventory.mockResolvedValue(singleApplicationInventory("com.android.chrome"));
+    readApplicationMetadata.mockResolvedValue({
+      deviceId: 9,
+      sessionRevision: 4,
+      userId: 0,
+      packageId: "com.android.chrome",
+      selectedLocale: "en-US",
+      labels: [{ locale: "en-US", state: "available", value: "Chrome" }],
+      icon: { state: "unavailable", adaptive: false },
+      manifest: {
+        packageId: { state: "available", value: "com.android.chrome" },
+        versionName: { state: "available", value: "158.0.8127.107" },
+        versionCode: { state: "unknown" },
+        minimumSdk: { state: "unknown" },
+        targetSdk: { state: "available", value: 36 },
+        splitNames: ["config.en", "config.arm64_v8a"],
+      },
+      signingCertificates: { state: "unknown" },
+      warnings: [
+        { code: "iconResourceOutputLimit", observed: 8_388_609, limit: 8_388_608 },
+        { code: "iconResourceFormatUnsupported", observed: null, limit: null },
+        { code: "iconAssetUnavailable", observed: null, limit: null },
+      ],
+    });
+    const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
+
+    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+    await user.click(await screen.findByRole("button", { name: /com.android.chrome/ }));
+    await user.click(screen.getByRole("button", { name: "Read APK metadata" }));
+
+    expect(await screen.findByRole("heading", { name: "Chrome" })).toBeTruthy();
+    expect(screen.getByText(/Icon extraction stopped at a safety bound/)).toBeTruthy();
+    expect(screen.getByText(/could not interpret the icon resource response/)).toBeTruthy();
+    expect(screen.getByText(/referenced icon asset could not be read/)).toBeTruthy();
+    expect(screen.getByText("Target SDK")).toBeTruthy();
+    expect(screen.getByText("36")).toBeTruthy();
+    expect(screen.getByText(/iconResourceOutputLimit.*8388609.*8388608/).textContent).toContain("Technical:");
+
+    view.rerender(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="simple" />);
+    expect(screen.getByText(/Icon extraction stopped at a safety bound/).textContent).not.toContain("Technical:");
+    expect(screen.getByText(/could not interpret the icon resource response/).textContent).not.toContain("Technical:");
+  });
+
   it("filters packages and displays explicit unknown and no-launcher evidence", async () => {
     const user = userEvent.setup();
     readApplicationInventory.mockResolvedValue({
@@ -480,6 +526,7 @@ describe("application inventory", () => {
           sha256Fingerprint: "AA:BB",
         }],
       },
+      warnings: [],
     });
     render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
     await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
@@ -547,6 +594,7 @@ describe("application inventory", () => {
         icon: { state: "missing", adaptive: false },
         manifest: { packageId: { state: "unknown" }, versionName: { state: "unknown" }, versionCode: { state: "unknown" }, minimumSdk: { state: "unknown" }, targetSdk: { state: "unknown" }, splitNames: [] },
         signingCertificates: { state: "unknown" },
+        warnings: [],
       });
     });
     expect(screen.queryByRole("heading", { name: "Stale name" })).toBeNull();

@@ -1,6 +1,7 @@
 use std::{
     ffi::OsString,
-    io::{self, Read},
+    fs::OpenOptions,
+    io::{self, Read, Write},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -369,6 +370,12 @@ pub(crate) struct ProcessOutput {
     pub success: bool,
 }
 
+#[derive(Debug)]
+pub(crate) struct StreamedOutput {
+    pub observed_bytes: usize,
+    pub success: bool,
+}
+
 pub(crate) trait ProcessExecutor: Send + Sync {
     fn run(
         &self,
@@ -376,6 +383,47 @@ pub(crate) trait ProcessExecutor: Send + Sync {
         operation: AdbOperation<'_>,
         cancellation: &CancellationToken,
     ) -> Result<ProcessOutput, DeviceError>;
+
+    /// Stream a bounded APK response into the already-created private stage
+    /// file. Test executors may use the default buffered adapter; the system
+    /// executor overrides this path and never retains APK stdout in memory.
+    fn run_to_file(
+        &self,
+        executable: &Path,
+        operation: AdbOperation<'_>,
+        destination: &Path,
+        max_bytes: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<StreamedOutput, DeviceError> {
+        if !matches!(operation, AdbOperation::ReadApk { .. }) {
+            return Err(DeviceError::new(DeviceErrorCode::Internal));
+        }
+        let output = self.run(executable, operation, cancellation)?;
+        let limit = operation.max_output_bytes().min(max_bytes);
+        if output.stdout.len() > limit {
+            return Err(DeviceError::new(DeviceErrorCode::OutputLimitExceeded)
+                .with_output_details(
+                    operation
+                        .diagnostic_kind()
+                        .unwrap_or(DeviceOperationKind::ReadApk),
+                    output.stdout.len().min(limit.saturating_add(1)),
+                    limit,
+                    DeviceOutputStream::Stdout,
+                ));
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(destination)
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+        file.write_all(&output.stdout)
+            .and_then(|_| file.flush())
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+        Ok(StreamedOutput {
+            observed_bytes: output.stdout.len(),
+            success: output.success,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -407,6 +455,35 @@ impl ProcessExecutor for SystemProcessExecutor {
             operation.max_output_bytes(),
             stderr_limit,
             operation.diagnostic_kind(),
+            cancellation,
+        )
+    }
+
+    fn run_to_file(
+        &self,
+        executable: &Path,
+        operation: AdbOperation<'_>,
+        destination: &Path,
+        max_bytes: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<StreamedOutput, DeviceError> {
+        if !matches!(operation, AdbOperation::ReadApk { .. }) {
+            return Err(DeviceError::new(DeviceErrorCode::Internal));
+        }
+        if cancellation.is_cancelled() {
+            return Err(DeviceError::new(if cancellation.is_timed_out() {
+                DeviceErrorCode::TimedOut
+            } else {
+                DeviceErrorCode::Cancelled
+            }));
+        }
+        run_child_to_file(
+            build_adb_command(executable, operation),
+            operation.timeout(),
+            operation.max_output_bytes().min(max_bytes),
+            MAX_CONTROL_OUTPUT,
+            operation.diagnostic_kind(),
+            destination,
             cancellation,
         )
     }
@@ -569,9 +646,181 @@ fn run_child_with_limits(
     })
 }
 
+fn run_child_to_file(
+    mut command: Command,
+    timeout: Duration,
+    stdout_limit: usize,
+    stderr_limit: usize,
+    diagnostic_operation: Option<DeviceOperationKind>,
+    destination: &Path,
+    cancellation: &CancellationToken,
+) -> Result<StreamedOutput, DeviceError> {
+    if cancellation.is_cancelled() {
+        return Err(DeviceError::new(if cancellation.is_timed_out() {
+            DeviceErrorCode::TimedOut
+        } else {
+            DeviceErrorCode::Cancelled
+        }));
+    }
+    let destination_file = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(destination)
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|_| DeviceError::new(DeviceErrorCode::InvalidAdbExecutable))?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = terminate(&mut child);
+        return Err(DeviceError::new(DeviceErrorCode::Internal));
+    };
+    let Some(stderr) = child.stderr.take() else {
+        let _ = terminate(&mut child);
+        return Err(DeviceError::new(DeviceErrorCode::Internal));
+    };
+
+    let output_exceeded = Arc::new(AtomicBool::new(false));
+    let stdout_exceeded = Arc::clone(&output_exceeded);
+    let stdout_thread = thread::spawn(move || {
+        read_bounded_to_file(stdout, destination_file, stdout_limit, stdout_exceeded)
+    });
+    let stderr_exceeded = Arc::clone(&output_exceeded);
+    let stderr_thread = thread::spawn(move || read_bounded(stderr, stderr_limit, stderr_exceeded));
+
+    let started_at = Instant::now();
+    let (status, forced_error) = loop {
+        if cancellation.is_cancelled() {
+            let code = if cancellation.is_timed_out() {
+                DeviceErrorCode::TimedOut
+            } else {
+                DeviceErrorCode::Cancelled
+            };
+            break (terminate(&mut child), Some(code));
+        }
+        if started_at.elapsed() >= timeout {
+            break (terminate(&mut child), Some(DeviceErrorCode::TimedOut));
+        }
+        if output_exceeded.load(Ordering::SeqCst) {
+            break (
+                terminate(&mut child),
+                Some(DeviceErrorCode::OutputLimitExceeded),
+            );
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break (Ok(status), None),
+            Ok(None) => thread::sleep(POLL_INTERVAL),
+            Err(_) => {
+                let _ = terminate(&mut child);
+                break (Err(()), Some(DeviceErrorCode::Internal));
+            }
+        }
+    };
+
+    if let Some(code) = forced_error {
+        let stdout = stdout_thread.join().ok().and_then(Result::ok);
+        let stderr = stderr_thread.join().ok().and_then(Result::ok);
+        if code == DeviceErrorCode::OutputLimitExceeded
+            && let Some(operation) = diagnostic_operation
+        {
+            let exceeded = stdout
+                .as_ref()
+                .filter(|output| output.exceeded)
+                .map(|output| {
+                    (
+                        output.observed_bytes,
+                        output.limit_bytes,
+                        DeviceOutputStream::Stdout,
+                    )
+                })
+                .or_else(|| {
+                    stderr
+                        .as_ref()
+                        .filter(|output| output.exceeded)
+                        .map(|output| {
+                            (
+                                output.observed_bytes,
+                                output.limit_bytes,
+                                DeviceOutputStream::Stderr,
+                            )
+                        })
+                });
+            if let Some((observed_bytes, limit_bytes, stream)) = exceeded {
+                return Err(DeviceError::new(code).with_output_details(
+                    operation,
+                    observed_bytes,
+                    limit_bytes,
+                    stream,
+                ));
+            }
+        }
+        return Err(DeviceError::new(code));
+    }
+
+    let stdout = stdout_thread
+        .join()
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+    let _stderr = stderr_thread
+        .join()
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+        .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+    let status = status.map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+    Ok(StreamedOutput {
+        observed_bytes: stdout.observed_bytes,
+        success: status.success(),
+    })
+}
+
 fn terminate(child: &mut Child) -> Result<ExitStatus, ()> {
     let _ = child.kill();
     child.wait().map_err(|_| ())
+}
+
+#[derive(Debug)]
+struct BoundedFileOutput {
+    observed_bytes: usize,
+    limit_bytes: usize,
+    exceeded: bool,
+}
+
+fn read_bounded_to_file<R: Read>(
+    mut reader: R,
+    mut file: std::fs::File,
+    limit: usize,
+    exceeded: Arc<AtomicBool>,
+) -> io::Result<BoundedFileOutput> {
+    let mut buffer = [0u8; 8192];
+    let mut observed = 0usize;
+    loop {
+        let remaining = limit.saturating_sub(observed);
+        let request = buffer.len().min(remaining.saturating_add(1)).max(1);
+        let count = reader.read(&mut buffer[..request])?;
+        if count == 0 {
+            break;
+        }
+        let writable = count.min(remaining);
+        file.write_all(&buffer[..writable])?;
+        observed = observed.saturating_add(count);
+        if count > remaining {
+            file.flush()?;
+            exceeded.store(true, Ordering::SeqCst);
+            return Ok(BoundedFileOutput {
+                observed_bytes: limit.saturating_add(1),
+                limit_bytes: limit,
+                exceeded: true,
+            });
+        }
+    }
+    file.flush()?;
+    Ok(BoundedFileOutput {
+        observed_bytes: observed,
+        limit_bytes: limit,
+        exceeded: false,
+    })
 }
 
 struct BoundedOutput {
@@ -608,7 +857,8 @@ mod tests {
     use std::{path::Path, process::Command, thread, time::Duration};
 
     use super::{
-        AdbOperation, SecureSettingKey, build_adb_command, run_child, run_child_with_limits,
+        AdbOperation, SecureSettingKey, build_adb_command, run_child, run_child_to_file,
+        run_child_with_limits,
     };
     use sairtrace_core::device::{
         CancellationToken, DeviceErrorCode, DeviceOperationKind, DeviceOutputStream,
@@ -1007,6 +1257,127 @@ mod tests {
         assert_eq!(error.observed_bytes, Some(1025));
         assert_eq!(error.limit_bytes, Some(1024));
         assert_eq!(error.output_stream, Some(DeviceOutputStream::Stdout));
+    }
+
+    #[test]
+    fn apk_output_streams_to_file_and_stops_at_limit_plus_one() {
+        let path = std::env::temp_dir().join(format!(
+            "sairtrace-stream-test-{}-{:x}.apk",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        std::fs::File::create(&path).expect("test destination");
+        let error = run_child_to_file(
+            child_command("output"),
+            Duration::from_secs(3),
+            1024,
+            1024,
+            Some(DeviceOperationKind::ReadApk),
+            &path,
+            &CancellationToken::new(),
+        )
+        .expect_err("oversized APK output is stopped");
+        assert_eq!(error.code, DeviceErrorCode::OutputLimitExceeded);
+        assert_eq!(error.observed_bytes, Some(1025));
+        assert_eq!(error.limit_bytes, Some(1024));
+        assert_eq!(error.output_stream, Some(DeviceOutputStream::Stdout));
+        assert_eq!(
+            std::fs::metadata(&path).expect("partial stage").len(),
+            1024,
+            "the over-limit byte is counted but never written"
+        );
+        std::fs::remove_file(path).expect("remove test destination");
+    }
+
+    #[test]
+    fn apk_stream_honors_a_smaller_remaining_request_budget() {
+        let path = std::env::temp_dir().join(format!(
+            "sairtrace-stream-budget-{}-{:x}.apk",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos()
+        ));
+        std::fs::File::create(&path).expect("test destination");
+        let error = run_child_to_file(
+            child_command("output"),
+            Duration::from_secs(3),
+            16,
+            1024,
+            Some(DeviceOperationKind::ReadApk),
+            &path,
+            &CancellationToken::new(),
+        )
+        .expect_err("stream stops at the smaller aggregate remainder");
+        assert_eq!(error.code, DeviceErrorCode::OutputLimitExceeded);
+        assert_eq!(error.observed_bytes, Some(17));
+        assert_eq!(error.limit_bytes, Some(16));
+        assert_eq!(
+            std::fs::metadata(&path).expect("partial stage").len(),
+            16,
+            "the over-budget byte is counted but never written"
+        );
+        std::fs::remove_file(path).expect("remove test destination");
+    }
+
+    #[test]
+    fn apk_file_stream_preserves_timeout_and_cancellation_cleanup() {
+        let make_path = || {
+            std::env::temp_dir().join(format!(
+                "sairtrace-stream-cancel-{}-{:x}.apk",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("system clock")
+                    .as_nanos()
+            ))
+        };
+
+        let timeout_path = make_path();
+        std::fs::File::create(&timeout_path).expect("timeout destination");
+        let timeout_error = run_child_to_file(
+            child_command("sleep"),
+            Duration::from_millis(100),
+            4096,
+            1024,
+            Some(DeviceOperationKind::ReadApk),
+            &timeout_path,
+            &CancellationToken::new(),
+        )
+        .expect_err("stream timeout terminates the ADB child");
+        assert_eq!(timeout_error.code, DeviceErrorCode::TimedOut);
+        assert!(std::fs::metadata(&timeout_path).unwrap().len() <= 4096);
+        std::fs::remove_file(timeout_path).expect("remove timeout destination");
+
+        let cancellation_path = make_path();
+        std::fs::File::create(&cancellation_path).expect("cancellation destination");
+        let token = CancellationToken::new();
+        let child_token = token.clone();
+        let child_path = cancellation_path.clone();
+        let handle = thread::spawn(move || {
+            run_child_to_file(
+                child_command("sleep"),
+                Duration::from_secs(5),
+                4096,
+                1024,
+                Some(DeviceOperationKind::ReadApk),
+                &child_path,
+                &child_token,
+            )
+        });
+        thread::sleep(Duration::from_millis(100));
+        token.cancel();
+        let cancellation_error = handle
+            .join()
+            .expect("stream thread joins after child cancellation")
+            .expect_err("cancelled stream returns an error");
+        assert_eq!(cancellation_error.code, DeviceErrorCode::Cancelled);
+        assert!(std::fs::metadata(&cancellation_path).unwrap().len() <= 4096);
+        std::fs::remove_file(cancellation_path).expect("remove cancellation destination");
     }
 
     #[test]

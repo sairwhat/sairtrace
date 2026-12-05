@@ -568,7 +568,7 @@ function ApplicationDetails({
       {metadata?.icon.adaptive ? (
         <p className="application-detail-note">Adaptive icon preview combines the APK layers. Android launchers may apply an OEM-specific shape mask, so the displayed shape can differ.</p>
       ) : null}
-      {metadata ? <ApkResourceDetails metadata={metadata} label={label} /> : null}
+      {metadata ? <ApkResourceDetails metadata={metadata} label={label} mode={mode} /> : null}
       <PermissionAnalysis
         mode={mode}
         report={permissionReport}
@@ -586,7 +586,7 @@ function ApplicationDetails({
   );
 }
 
-function ApkResourceDetails({ metadata, label }: { metadata: ApplicationApkMetadata; label: string | null }) {
+function ApkResourceDetails({ metadata, label, mode }: { metadata: ApplicationApkMetadata; label: string | null; mode: ViewingMode }) {
   const labelState = metadata.labels.find((entry) => entry.locale === metadata.selectedLocale)?.state ?? "missing";
   return (
     <div className="apk-resource-details">
@@ -595,6 +595,20 @@ function ApkResourceDetails({ metadata, label }: { metadata: ApplicationApkMetad
         <p className="application-detail-note">At least one locale has an explicitly blank or whitespace-only label. This is a metadata observation, not a risk finding.</p>
       ) : null}
       <p><strong>Icon:</strong> {iconStateLabel(metadata.icon.state)}{metadata.icon.adaptive ? " · adaptive" : ""}</p>
+      {metadata.warnings.map((warning, index) => (
+        <p className="inventory-notice" key={`${warning.code}:${index}`} role="status">
+          {warning.code === "iconFrameworkResourceUnavailable"
+            ? "The icon references an Android framework resource that is not contained in this app's APK, so SairTrace leaves the preview unavailable. Other available APK details remain usable."
+            : warning.code === "iconResourceFormatUnsupported"
+              ? "SairTrace could not interpret the icon resource response with its supported formats. Other available APK details remain usable; the icon is not classified as missing."
+              : warning.code === "iconAssetUnavailable"
+                ? "The referenced icon asset could not be read from this APK. Other available details remain usable; this does not establish that the application has no icon."
+                : "Icon extraction stopped at a safety bound. Other available APK details remain usable; this does not establish that the icon is absent."}
+          {mode === "advanced" ? (
+            <span> Technical: {warning.code}{warning.observed !== null ? ` · observed ${warning.observed}` : ""}{warning.limit !== null ? ` · limit ${warning.limit}${warning.code === "iconResourceScanLimit" ? " resource entries" : " bytes"}` : ""}.</span>
+          ) : null}
+        </p>
+      ))}
       {metadata.labels.length > 0 ? (
         <details>
           <summary>Localized labels ({metadata.labels.length})</summary>

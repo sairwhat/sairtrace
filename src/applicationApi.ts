@@ -104,6 +104,17 @@ export type ApplicationApkMetadata = {
     validUntil: string;
     sha256Fingerprint: string;
   }>>;
+  warnings: Array<{
+    code:
+      | "iconResourceOutputLimit"
+      | "iconResourceScanLimit"
+      | "iconAssetLimit"
+      | "iconFrameworkResourceUnavailable"
+      | "iconResourceFormatUnsupported"
+      | "iconAssetUnavailable";
+    observed: number | null;
+    limit: number | null;
+  }>;
 };
 
 export type PermissionRequestState =

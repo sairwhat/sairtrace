@@ -23,8 +23,8 @@ use crate::{
 use sairtrace_apk::{ApkAnalysis, ApkAnalyzer};
 use sairtrace_core::application::{
     ApplicationIconMetadata, ApplicationIconState, ApplicationLabelState,
-    ApplicationManifestMetadata, ApplicationMetadataService, LocalizedApplicationLabel,
-    Observation,
+    ApplicationManifestMetadata, ApplicationMetadataService, ApplicationMetadataWarning,
+    ApplicationMetadataWarningCode, LocalizedApplicationLabel, Observation,
 };
 
 #[derive(Clone)]
@@ -107,9 +107,9 @@ struct FakeExecutor {
 struct FakeApkInspector;
 
 impl ApkInspector for FakeApkInspector {
-    fn analyze_apk(
+    fn analyze_apk_file(
         &self,
-        _apk: &[u8],
+        _apk_path: &Path,
         expected_package_id: &str,
         cancellation: &CancellationToken,
     ) -> Result<ApkAnalysis, DeviceError> {
@@ -130,7 +130,7 @@ impl ApkInspector for FakeApkInspector {
                 },
             ],
             icon: ApplicationIconMetadata {
-                state: ApplicationIconState::Missing,
+                state: ApplicationIconState::Unavailable,
                 adaptive: false,
                 data_url: None,
             },
@@ -143,6 +143,11 @@ impl ApkInspector for FakeApkInspector {
                 split_names: Vec::new(),
             },
             signing_certificates: Observation::Unavailable,
+            warnings: vec![ApplicationMetadataWarning {
+                code: ApplicationMetadataWarningCode::IconFrameworkResourceUnavailable,
+                observed: None,
+                limit: None,
+            }],
         })
     }
 }
@@ -1451,7 +1456,7 @@ fn apk_metadata_uses_the_selected_device_profile_and_caches_only_session_bound_r
         version_reply(),
         present.clone(),
         reply("Users:\n UserInfo{0:Owner:13} running\n"),
-        reply("package:/data/app/~~safe/com.example.tool/base.apk\n"),
+        reply("package:/data/app/~~safe/com.example.tool/base.apk\npackage:/data/app/~~safe/com.example.tool/split_config.en.apk\npackage:/data/app/~~safe/com.example.tool/split_config.arm64_v8a.apk\npackage:/data/app/~~safe/com.example.tool/split_config.xxhd.apk\n"),
         Reply {
             stdout: b"synthetic APK fixture".to_vec(),
             success: true,
@@ -1490,6 +1495,15 @@ fn apk_metadata_uses_the_selected_device_profile_and_caches_only_session_bound_r
     assert_eq!(first.selected_locale, "en-US");
     assert_eq!(first.labels[0].value.as_deref(), Some("Example Tool"));
     assert_eq!(first.manifest.version_code, Observation::Available(42));
+    assert_eq!(first.icon.state, ApplicationIconState::Unavailable);
+    assert_eq!(
+        first.warnings[0].code,
+        ApplicationMetadataWarningCode::IconFrameworkResourceUnavailable
+    );
+    assert_eq!(
+        first.manifest.split_names,
+        ["config.arm64_v8a", "config.en", "config.xxhd"]
+    );
 
     let second = fixture
         .service

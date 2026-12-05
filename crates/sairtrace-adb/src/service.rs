@@ -41,7 +41,7 @@ use crate::{
     process::{AdbOperation, ProcessExecutor, SecureSettingKey, SystemProcessExecutor},
 };
 
-use sairtrace_apk::{ApkAnalysis, ApkAnalyzer};
+use sairtrace_apk::{ApkAnalysis, ApkAnalyzer, StagedApk};
 
 const MAX_DEVICES: usize = 64;
 const MAX_SERIAL_BYTES: usize = 128;
@@ -80,6 +80,32 @@ fn next_apk_transfer_total(current: usize, next: usize) -> Result<usize, DeviceE
         .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkLimitExceeded))
 }
 
+fn remaining_apk_transfer_limit(current: usize) -> Result<usize, DeviceError> {
+    let remaining = MAX_APK_TRANSFER_BYTES
+        .checked_sub(current)
+        .filter(|remaining| *remaining > 0)
+        .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkLimitExceeded))?;
+    Ok(remaining.min(crate::process::MAX_APK_OUTPUT))
+}
+
+fn map_apk_transfer_limit(error: DeviceError) -> DeviceError {
+    if error.code != DeviceErrorCode::OutputLimitExceeded {
+        return error;
+    }
+    match (
+        error.operation,
+        error.observed_bytes,
+        error.limit_bytes,
+        error.output_stream,
+    ) {
+        (Some(operation), Some(observed), Some(limit), Some(stream)) => {
+            DeviceError::new(DeviceErrorCode::ApkLimitExceeded)
+                .with_output_details(operation, observed, limit, stream)
+        }
+        _ => DeviceError::new(DeviceErrorCode::ApkLimitExceeded),
+    }
+}
+
 pub struct AdbDeviceService {
     sdk_roots: Result<Vec<SdkRoot>, DeviceError>,
     executor: Arc<dyn ProcessExecutor>,
@@ -93,22 +119,22 @@ pub struct AdbDeviceService {
 }
 
 pub(crate) trait ApkInspector: Send + Sync {
-    fn analyze_apk(
+    fn analyze_apk_file(
         &self,
-        apk: &[u8],
+        apk_path: &Path,
         expected_package_id: &str,
         cancellation: &CancellationToken,
     ) -> Result<ApkAnalysis, DeviceError>;
 }
 
 impl ApkInspector for ApkAnalyzer {
-    fn analyze_apk(
+    fn analyze_apk_file(
         &self,
-        apk: &[u8],
+        apk_path: &Path,
         expected_package_id: &str,
         cancellation: &CancellationToken,
     ) -> Result<ApkAnalysis, DeviceError> {
-        ApkAnalyzer::analyze_apk(self, apk, expected_package_id, cancellation)
+        ApkAnalyzer::analyze_apk_file(self, apk_path, expected_package_id, cancellation)
     }
 }
 
@@ -1162,33 +1188,45 @@ impl AdbDeviceService {
         };
         let mut signing_certificates = Observation::Unknown;
         let mut base_fingerprints = None;
-        let mut split_names = Vec::new();
+        let mut split_names = split_names_from_paths(&paths);
+        let mut metadata_warnings = Vec::new();
         let mut transferred_bytes = 0usize;
 
-        for (index, path) in paths.iter().enumerate() {
+        let selected_paths = metadata_paths_for_locale(&paths, locale);
+        for (index, path) in selected_paths.iter().enumerate() {
             if cancellation.is_cancelled() {
                 return Err(cancellation_error(cancellation));
             }
-            let apk_output = self.executor.run(
-                &executable.path,
-                AdbOperation::ReadApk {
-                    serial: serial.as_str(),
-                    transport_id: transport_id.as_str(),
-                    path,
-                },
-                cancellation,
-            )?;
+            if index > 0 && has_label_for_locale(&labels, locale) {
+                break;
+            }
+            let remaining_limit = remaining_apk_transfer_limit(transferred_bytes)?;
+            let staged_apk = StagedApk::create()?;
+            let apk_output = self
+                .executor
+                .run_to_file(
+                    &executable.path,
+                    AdbOperation::ReadApk {
+                        serial: serial.as_str(),
+                        transport_id: transport_id.as_str(),
+                        path,
+                    },
+                    staged_apk.path(),
+                    remaining_limit,
+                    cancellation,
+                )
+                .map_err(map_apk_transfer_limit)?;
             if !apk_output.success {
                 return Err(DeviceError::new(DeviceErrorCode::ApkNotAccessible));
             }
-            if apk_output.stdout.len() > crate::process::MAX_APK_OUTPUT {
+            if apk_output.observed_bytes > crate::process::MAX_APK_OUTPUT {
                 return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded));
             }
             transferred_bytes =
-                next_apk_transfer_total(transferred_bytes, apk_output.stdout.len())?;
+                next_apk_transfer_total(transferred_bytes, apk_output.observed_bytes)?;
             let analysis =
                 self.apk_analyzer
-                    .analyze_apk(&apk_output.stdout, package_id, cancellation)?;
+                    .analyze_apk_file(staged_apk.path(), package_id, cancellation)?;
             if cancellation.is_cancelled() {
                 return Err(cancellation_error(cancellation));
             }
@@ -1197,9 +1235,7 @@ impl AdbDeviceService {
                 signing_certificates = analysis.signing_certificates.clone();
                 base_fingerprints = signer_fingerprints(&analysis.signing_certificates);
             } else {
-                if let Some(name) = analysis.manifest.split_names.first() {
-                    split_names.push(name.clone());
-                }
+                split_names.extend(analysis.manifest.split_names.iter().cloned());
                 if let (Some(expected), Some(actual)) = (
                     base_fingerprints.as_ref(),
                     signer_fingerprints(&analysis.signing_certificates),
@@ -1211,15 +1247,21 @@ impl AdbDeviceService {
             for label in analysis.labels {
                 labels.entry(label.locale.clone()).or_insert(label);
             }
+            metadata_warnings.extend(analysis.warnings);
             if matches!(
+                analysis.icon.state,
+                ApplicationIconState::Available | ApplicationIconState::FullyTransparent
+            ) || (matches!(
                 icon.state,
                 ApplicationIconState::Missing
                     | ApplicationIconState::Unknown
                     | ApplicationIconState::Unsupported
             ) && matches!(
                 analysis.icon.state,
-                ApplicationIconState::Available | ApplicationIconState::FullyTransparent
-            ) {
+                ApplicationIconState::Unavailable
+                    | ApplicationIconState::Unknown
+                    | ApplicationIconState::Unsupported
+            )) {
                 icon = analysis.icon;
             }
         }
@@ -1256,6 +1298,7 @@ impl AdbDeviceService {
             icon,
             manifest,
             signing_certificates,
+            warnings: metadata_warnings,
         };
         self.cache_metadata(cache_key, metadata.clone())?;
         Ok(metadata)
@@ -2364,6 +2407,72 @@ fn parse_apk_paths(bytes: &[u8]) -> Result<Vec<String>, DeviceError> {
     Ok(paths)
 }
 
+fn split_names_from_paths(paths: &[String]) -> Vec<String> {
+    let mut names = paths
+        .iter()
+        .skip(1)
+        .filter_map(|path| path.rsplit('/').next())
+        .filter_map(|filename| {
+            let name = filename.strip_prefix("split_")?.strip_suffix(".apk")?;
+            (!name.is_empty()
+                && name.len() <= 128
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)))
+            .then(|| name.to_owned())
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// APK metadata is read from the base archive first. At most one locale split
+/// is considered, and only when the base has no value for the requested
+/// locale. Density and ABI splits are not needed for labels or certificates.
+fn metadata_paths_for_locale<'a>(paths: &'a [String], locale: &str) -> Vec<&'a String> {
+    let Some(base) = paths.first() else {
+        return Vec::new();
+    };
+    let mut selected = vec![base];
+    if locale.is_empty() {
+        return selected;
+    }
+    let normalized = normalize_locale(locale);
+    let language = normalized.split('-').next().unwrap_or_default();
+    let mut candidates = paths
+        .iter()
+        .skip(1)
+        .filter_map(|path| {
+            let filename = path.rsplit('/').next()?.to_ascii_lowercase();
+            let split_locale = filename
+                .strip_prefix("split_config.")?
+                .strip_suffix(".apk")?;
+            let normalized_split = normalize_locale(split_locale);
+            let matches = normalized_split == normalized
+                || normalized_split.split('-').next() == Some(language);
+            matches.then_some((normalized_split != normalized, path))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|(is_language_fallback, _)| *is_language_fallback);
+    if let Some((_, candidate)) = candidates.into_iter().next() {
+        selected.push(candidate);
+    }
+    selected
+}
+
+fn has_label_for_locale(labels: &HashMap<String, LocalizedApplicationLabel>, locale: &str) -> bool {
+    if locale.is_empty() {
+        return labels.contains_key("");
+    }
+    let normalized = normalize_locale(locale);
+    let language = normalized.split('-').next().unwrap_or_default();
+    labels.keys().any(|label_locale| {
+        let label_locale = normalize_locale(label_locale);
+        label_locale == normalized || label_locale.split('-').next() == Some(language)
+    })
+}
+
 fn valid_remote_apk_path(path: &str) -> bool {
     const ROOTS: [&str; 12] = [
         "/mnt/expand/",
@@ -2464,6 +2573,7 @@ fn metadata_size(metadata: &ApplicationApkMetadata) -> usize {
     for split in &metadata.manifest.split_names {
         size = size.saturating_add(split.len());
     }
+    size = size.saturating_add(metadata.warnings.len().saturating_mul(32));
     if let Observation::Available(certificates) = &metadata.signing_certificates {
         for certificate in certificates {
             size = size
@@ -2731,9 +2841,13 @@ fn take_metadata(
 #[cfg(test)]
 mod apk_path_tests {
     use super::{
-        MAX_APK_TRANSFER_BYTES, next_apk_transfer_total, parse_apk_paths, valid_remote_apk_path,
+        MAX_APK_TRANSFER_BYTES, map_apk_transfer_limit, metadata_paths_for_locale,
+        next_apk_transfer_total, parse_apk_paths, remaining_apk_transfer_limit,
+        split_names_from_paths, valid_remote_apk_path,
     };
-    use sairtrace_core::device::DeviceErrorCode;
+    use sairtrace_core::device::{
+        DeviceError, DeviceErrorCode, DeviceOperationKind, DeviceOutputStream,
+    };
 
     #[test]
     fn split_apk_paths_must_be_siblings_of_one_base_archive() {
@@ -2796,6 +2910,45 @@ mod apk_path_tests {
                 .expect_err("aggregate byte cap")
                 .code,
             DeviceErrorCode::ApkLimitExceeded
+        );
+        assert_eq!(remaining_apk_transfer_limit(0).unwrap(), 256 * 1024 * 1024);
+        assert_eq!(
+            remaining_apk_transfer_limit(MAX_APK_TRANSFER_BYTES - 10).unwrap(),
+            10
+        );
+        assert_eq!(
+            remaining_apk_transfer_limit(MAX_APK_TRANSFER_BYTES)
+                .expect_err("no transfer budget remains")
+                .code,
+            DeviceErrorCode::ApkLimitExceeded
+        );
+        let mapped = map_apk_transfer_limit(
+            DeviceError::new(DeviceErrorCode::OutputLimitExceeded).with_output_details(
+                DeviceOperationKind::ReadApk,
+                11,
+                10,
+                DeviceOutputStream::Stdout,
+            ),
+        );
+        assert_eq!(mapped.code, DeviceErrorCode::ApkLimitExceeded);
+        assert_eq!(mapped.observed_bytes, Some(11));
+        assert_eq!(mapped.limit_bytes, Some(10));
+        assert_eq!(mapped.operation, Some(DeviceOperationKind::ReadApk));
+    }
+
+    #[test]
+    fn metadata_selection_reads_base_and_only_the_requested_language_split() {
+        let paths = parse_apk_paths(
+            b"package:/data/app/~~safe/com.example.app/base.apk\npackage:/data/app/~~safe/com.example.app/split_config.en.apk\npackage:/data/app/~~safe/com.example.app/split_config.fr.apk\npackage:/data/app/~~safe/com.example.app/split_config.arm64_v8a.apk\npackage:/data/app/~~safe/com.example.app/split_config.xxhd.apk\n",
+        )
+        .expect("valid split paths");
+        let selected = metadata_paths_for_locale(&paths, "fr-CA");
+        assert_eq!(selected.len(), 2);
+        assert!(selected[0].ends_with("base.apk"));
+        assert!(selected[1].ends_with("split_config.fr.apk"));
+        assert_eq!(
+            split_names_from_paths(&paths),
+            ["config.arm64_v8a", "config.en", "config.fr", "config.xxhd"]
         );
     }
 }
