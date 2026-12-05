@@ -109,7 +109,7 @@ export function App() {
             <p>Device inspection requires authorization and explicit selection.</p>
           </div>
         </section>
-        <p className="sidebar-version">DESKTOP · PHASE 3</p>
+        <p className="sidebar-version">DESKTOP · PHASE 5</p>
       </aside>
 
       <main className="main-content" id="main-content" tabIndex={-1}>
@@ -168,6 +168,7 @@ export function App() {
                 <ApplicationInventoryPanel
                   deviceId={deviceSession.selectedDeviceId}
                   key={sessionKey}
+                  mode={mode}
                   sessionRevision={deviceSession.revision}
                 />
               ) : null}
@@ -187,7 +188,7 @@ export function App() {
 
           <footer className="page-footer">
             <span className="footer-mark" aria-hidden="true">S</span>
-            <span>Phase 3 supports read-only application inventory for a selected Android profile.</span>
+            <span>Phase 5 adds read-only permission and special access analysis for a selected application and profile.</span>
           </footer>
         </div>
       </main>

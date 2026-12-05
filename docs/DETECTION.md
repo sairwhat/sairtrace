@@ -19,6 +19,8 @@ Proposed display categories: `No indicators observed` (within coverage only), `R
 
 APK identity: Phase 4 reads the base and accessible split APKs and extracts descriptive certificate fields; it does not verify signatures, establish trust, or compute a verified signer verdict. Any later signature-verification requirement must use apksigner or a reviewed equivalent and record the exact verification result. Preserve label/resource locale and resolution context. Tool failures do not imply malware. Do not execute code or use untrusted package metadata as a file path. Rules are deterministic, versioned and tested with positive/negative controls; changes reviewed by owner. Missing, blank or transparent names/icons alone remain neutral observations and must not be scored as malicious.
 
+Phase 5 exposes requested/granted permission evidence, AppOps modes and supported special-access observations for manual review. It does not evaluate the PER-01 candidate as a rule, assign risk, or classify an application as malicious. A declared capability, enabled access, default AppOps mode, missing result or unknown state is not by itself a threat finding.
+
 ## Guided trace
 
 1. User explicitly starts a bounded session on selected authorized device/user and reproduces issue.

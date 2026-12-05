@@ -18,6 +18,13 @@ use sairtrace_core::device::{
     DeviceService, DeviceSession, DeviceSnapshot, DeviceState, DeviceSummary, DeviceTransport,
     MetadataField, MetadataUnavailableReason,
 };
+use sairtrace_core::permission::{
+    AppOpsMode, ApplicationAppOp, ApplicationPermission, ApplicationPermissionReport,
+    ApplicationPermissionService, PermissionEvidence, PermissionEvidenceScope,
+    PermissionEvidenceSource, PermissionGrantState, PermissionIssue, PermissionReportCompleteness,
+    PermissionReportLimitation, PermissionRequestState, SpecialAccessKind,
+    SpecialAccessObservation, SpecialAccessState,
+};
 
 use crate::{
     discovery::{AdbExecutable, SdkRoot, default_sdk_roots, locate_adb},
@@ -25,7 +32,12 @@ use crate::{
         combine_packages, parse_launcher_packages, parse_package_dump, parse_package_list,
         parse_users, valid_package_id,
     },
-    process::{AdbOperation, ProcessExecutor, SystemProcessExecutor},
+    permissions::{
+        ParsedPackagePermissions, app_op_mode, parse_always_on_vpn_package, parse_app_ops,
+        parse_device_admin_components, parse_device_idle_exemptions, parse_enabled_components,
+        parse_package_permissions,
+    },
+    process::{AdbOperation, ProcessExecutor, SecureSettingKey, SystemProcessExecutor},
 };
 
 use sairtrace_apk::{ApkAnalysis, ApkAnalyzer};
@@ -40,6 +52,9 @@ const MAX_APK_CACHE_ENTRIES: usize = 64;
 const MAX_APK_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const APK_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const APK_METADATA_TIMEOUT: Duration = Duration::from_secs(180);
+const APPLICATION_PERMISSION_TIMEOUT: Duration = Duration::from_secs(90);
+const PERMISSION_CONTEXT_CACHE_TTL: Duration = Duration::from_secs(30);
+const MAX_PERMISSION_CONTEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const METADATA_PROPERTIES: [(&str, MetadataKey); 4] = [
     ("ro.product.manufacturer", MetadataKey::Manufacturer),
     ("ro.product.model", MetadataKey::Model),
@@ -69,6 +84,7 @@ pub struct AdbDeviceService {
     catalog: Mutex<CatalogState>,
     inventory_snapshots: Mutex<HashMap<InventorySnapshotKey, HashMap<String, PackageIdentity>>>,
     metadata_cache: Mutex<HashMap<MetadataCacheKey, CachedMetadata>>,
+    permission_context_cache: Mutex<Option<CachedPermissionContext>>,
     apk_analyzer: Arc<dyn ApkInspector>,
     next_device_id: AtomicU64,
 }
@@ -120,6 +136,39 @@ struct CachedMetadata {
     size: usize,
 }
 
+#[derive(Clone)]
+struct PermissionProfileContext {
+    accessibility_settings: Observation<Vec<String>>,
+    notification_settings: Observation<Vec<String>>,
+    admin_components: Observation<Vec<String>>,
+    vpn_setting: Observation<Option<String>>,
+    battery_exemptions: Observation<Vec<String>>,
+    issues: Vec<PermissionIssue>,
+}
+
+#[derive(Clone, Copy)]
+struct PermissionProbeTarget<'a> {
+    executor: &'a dyn ProcessExecutor,
+    executable: &'a Path,
+    serial: &'a str,
+    transport_id: &'a str,
+    user_id: AndroidUserId,
+    cancellation: &'a CancellationToken,
+}
+
+type PackagePermissionRead = (
+    Option<ParsedPackagePermissions>,
+    Observation<Vec<ApplicationPermission>>,
+    ProbeStatus,
+);
+
+struct CachedPermissionContext {
+    key: InventorySnapshotKey,
+    value: PermissionProfileContext,
+    expires_at: Instant,
+    size: usize,
+}
+
 impl Default for AdbDeviceService {
     fn default() -> Self {
         Self::new()
@@ -150,6 +199,7 @@ impl AdbDeviceService {
             catalog: Mutex::new(CatalogState::default()),
             inventory_snapshots: Mutex::new(HashMap::new()),
             metadata_cache: Mutex::new(HashMap::new()),
+            permission_context_cache: Mutex::new(None),
             apk_analyzer,
             next_device_id: AtomicU64::new(1),
         }
@@ -265,7 +315,7 @@ impl AdbDeviceService {
                 .checked_add(1)
                 .ok_or_else(|| DeviceError::new(DeviceErrorCode::Internal))?;
             catalog.selected = None;
-            self.clear_apk_state();
+            self.clear_session_bound_caches();
         }
         catalog.devices = devices;
 
@@ -297,22 +347,25 @@ impl AdbDeviceService {
             catalog.selected = None;
             catalog.revision = catalog.revision.saturating_add(1);
         }
-        self.clear_apk_state();
+        self.clear_session_bound_caches();
     }
 
     fn invalidate_selection(&self) {
         if let Ok(mut catalog) = self.catalog.lock() {
             catalog.selected = None;
         }
-        self.clear_apk_state();
+        self.clear_session_bound_caches();
     }
 
-    fn clear_apk_state(&self) {
+    fn clear_session_bound_caches(&self) {
         if let Ok(mut snapshots) = self.inventory_snapshots.lock() {
             snapshots.clear();
         }
         if let Ok(mut cache) = self.metadata_cache.lock() {
             cache.clear();
+        }
+        if let Ok(mut cache) = self.permission_context_cache.lock() {
+            *cache = None;
         }
     }
 
@@ -451,7 +504,7 @@ impl DeviceService for AdbDeviceService {
 
         let session = DeviceSession::new(id, revision, true);
         catalog.selected = Some(session.clone());
-        self.clear_apk_state();
+        self.clear_session_bound_caches();
         Ok(session)
     }
 
@@ -461,7 +514,7 @@ impl DeviceService for AdbDeviceService {
             .lock()
             .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
         catalog.selected = None;
-        self.clear_apk_state();
+        self.clear_session_bound_caches();
         Ok(())
     }
 
@@ -864,6 +917,153 @@ impl AdbDeviceService {
         Ok(())
     }
 
+    fn read_permissions_inner(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplicationPermissionReport, DeviceError> {
+        let operation_cancellation = cancellation.with_timeout(APPLICATION_PERMISSION_TIMEOUT);
+        let cancellation = &operation_cancellation;
+        if !valid_package_id(package_id) {
+            return Err(DeviceError::new(DeviceErrorCode::InvalidPackageId));
+        }
+
+        let (session, serial, transport_id, executable) =
+            self.selected_inventory_target(cancellation)?;
+        let users =
+            self.read_users_for_target(&executable.path, &serial, &transport_id, cancellation)?;
+        if !users.iter().any(|user| user.id == user_id) {
+            return Err(DeviceError::new(DeviceErrorCode::UserNotAvailable));
+        }
+        self.cached_package_identity(&session, user_id, package_id)?;
+        let inventory_key = InventorySnapshotKey {
+            device_id: session.device_id.raw(),
+            revision: session.revision,
+            user_id: user_id.raw(),
+        };
+        let target = PermissionProbeTarget {
+            executor: self.executor.as_ref(),
+            executable: &executable.path,
+            serial: serial.as_str(),
+            transport_id: transport_id.as_str(),
+            user_id,
+            cancellation,
+        };
+
+        let mut issues = Vec::new();
+        let (package_data, permissions, package_status) =
+            read_package_permission_data(&target, package_id, &mut issues)?;
+        let (app_ops, _) = read_application_app_ops(&target, package_id, &mut issues)?;
+
+        let profile_context = self.read_permission_profile_context(&inventory_key, &target)?;
+        issues.extend(profile_context.issues.iter().copied());
+
+        let results = PermissionProbeResults {
+            package_data,
+            package_status,
+            permissions,
+            app_ops,
+            accessibility_settings: profile_context.accessibility_settings,
+            notification_settings: profile_context.notification_settings,
+            admin_components: profile_context.admin_components,
+            vpn_setting: profile_context.vpn_setting,
+            battery_exemptions: profile_context.battery_exemptions,
+        };
+        let special_access = build_special_access(&results, package_id);
+
+        self.verify_inventory_session(
+            &executable.path,
+            &session,
+            &serial,
+            &transport_id,
+            cancellation,
+        )?;
+
+        let complete = matches!(&results.permissions, Observation::Available(_))
+            && requested_grants_are_known(&results.permissions)
+            && matches!(&results.app_ops, Observation::Available(_))
+            && !matches!(&results.app_ops, Observation::Available(operations) if operations.iter().any(|operation| operation.mode == AppOpsMode::Unknown))
+            && special_access.iter().all(|item| {
+                matches!(item.state, Observation::Available(_))
+                    && (item.kind == SpecialAccessKind::BatteryOptimizationExemption
+                        || matches!(item.declared, Observation::Available(_)))
+            })
+            && issues.is_empty();
+        Ok(ApplicationPermissionReport {
+            device_id: session.device_id,
+            session_revision: session.revision,
+            user_id,
+            package_id: package_id.to_owned(),
+            permissions: results.permissions,
+            app_ops: results.app_ops,
+            special_access,
+            completeness: if complete {
+                PermissionReportCompleteness::Complete
+            } else {
+                PermissionReportCompleteness::Partial
+            },
+            issues,
+            limitations: vec![
+                PermissionReportLimitation::AndroidTextOutputVariesByVersionAndOem,
+                PermissionReportLimitation::SpecialServiceDeclarationMayBeUnobservable,
+                PermissionReportLimitation::AppOpsMayBeSharedByUid,
+                PermissionReportLimitation::BatteryOptimizationListIsDeviceWide,
+                PermissionReportLimitation::AlwaysOnVpnConfigurationDoesNotProveActiveTunnel,
+            ],
+        })
+    }
+
+    fn read_permission_profile_context(
+        &self,
+        key: &InventorySnapshotKey,
+        target: &PermissionProbeTarget<'_>,
+    ) -> Result<PermissionProfileContext, DeviceError> {
+        let now = Instant::now();
+        if let Some(cached) = self
+            .permission_context_cache
+            .lock()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+            .as_ref()
+            .filter(|cached| {
+                cached.key == *key
+                    && cached.expires_at > now
+                    && cached.size <= MAX_PERMISSION_CONTEXT_CACHE_BYTES
+            })
+        {
+            return Ok(cached.value.clone());
+        }
+
+        let mut issues = Vec::new();
+        let (accessibility_settings, _) = read_accessibility_settings(target, &mut issues)?;
+        let (notification_settings, _) = read_notification_settings(target, &mut issues)?;
+        let (admin_components, _) = read_device_admins(target, &mut issues)?;
+        let (vpn_setting, _) = read_vpn_setting(target, &mut issues)?;
+        let (battery_exemptions, _) = read_battery_exemptions(target, &mut issues)?;
+        let context = PermissionProfileContext {
+            accessibility_settings,
+            notification_settings,
+            admin_components,
+            vpn_setting,
+            battery_exemptions,
+            issues,
+        };
+        let size = permission_profile_context_size(&context);
+        if size <= MAX_PERMISSION_CONTEXT_CACHE_BYTES {
+            *self
+                .permission_context_cache
+                .lock()
+                .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))? =
+                Some(CachedPermissionContext {
+                    key: key.clone(),
+                    value: context.clone(),
+                    expires_at: now + PERMISSION_CONTEXT_CACHE_TTL,
+                    size,
+                });
+        }
+        Ok(context)
+    }
+
     fn read_metadata_inner(
         &self,
         user_id: AndroidUserId,
@@ -1033,6 +1233,70 @@ impl AdbDeviceService {
     }
 }
 
+fn permission_profile_context_size(context: &PermissionProfileContext) -> usize {
+    fn strings_size(observation: &Observation<Vec<String>>) -> usize {
+        match observation {
+            Observation::Available(values) => values
+                .iter()
+                .fold(0usize, |total, value| total.saturating_add(value.len())),
+            _ => 0,
+        }
+    }
+
+    strings_size(&context.accessibility_settings)
+        .saturating_add(strings_size(&context.notification_settings))
+        .saturating_add(strings_size(&context.admin_components))
+        .saturating_add(match &context.vpn_setting {
+            Observation::Available(Some(value)) => value.len(),
+            _ => 0,
+        })
+        .saturating_add(strings_size(&context.battery_exemptions))
+        .saturating_add(context.issues.len() * std::mem::size_of::<PermissionIssue>())
+}
+
+fn requested_grants_are_known(permissions: &Observation<Vec<ApplicationPermission>>) -> bool {
+    let Observation::Available(permissions) = permissions else {
+        return false;
+    };
+    permissions.iter().all(|permission| {
+        permission.request_state != PermissionRequestState::Requested
+            || matches!(
+                permission.grant_state,
+                PermissionGrantState::Granted | PermissionGrantState::Denied
+            )
+    })
+}
+
+#[cfg(test)]
+mod permission_completeness_tests {
+    use sairtrace_core::{
+        application::Observation,
+        permission::{ApplicationPermission, PermissionGrantState, PermissionRequestState},
+    };
+
+    use super::requested_grants_are_known;
+
+    #[test]
+    fn requested_permission_with_unknown_grant_makes_coverage_incomplete() {
+        let permission = |grant_state| ApplicationPermission {
+            identifier: "android.permission.READ_CONTACTS".to_owned(),
+            request_state: PermissionRequestState::Requested,
+            grant_state,
+            evidence: Vec::new(),
+        };
+        assert!(!requested_grants_are_known(&Observation::Available(vec![
+            permission(PermissionGrantState::Unknown)
+        ])));
+        assert!(requested_grants_are_known(&Observation::Available(vec![
+            permission(PermissionGrantState::Granted)
+        ])));
+        assert!(requested_grants_are_known(&Observation::Available(vec![
+            permission(PermissionGrantState::Denied)
+        ])));
+        assert!(!requested_grants_are_known(&Observation::Unavailable));
+    }
+}
+
 fn parse_optional_output<T>(
     output: Result<crate::process::ProcessOutput, DeviceError>,
     parse: impl FnOnce(&[u8], AndroidUserId) -> Result<T, DeviceError>,
@@ -1058,6 +1322,650 @@ fn parse_optional_output<T>(
             Ok(None)
         }
         Err(error) => Err(error),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeStatus {
+    Available,
+    Unavailable,
+    Unsupported,
+    Malformed,
+    LimitExceeded,
+}
+
+struct PermissionProbeResults {
+    package_data: Option<ParsedPackagePermissions>,
+    package_status: ProbeStatus,
+    permissions: Observation<Vec<ApplicationPermission>>,
+    app_ops: Observation<Vec<ApplicationAppOp>>,
+    accessibility_settings: Observation<Vec<String>>,
+    notification_settings: Observation<Vec<String>>,
+    admin_components: Observation<Vec<String>>,
+    vpn_setting: Observation<Option<String>>,
+    battery_exemptions: Observation<Vec<String>>,
+}
+
+fn run_permission_probe(
+    target: &PermissionProbeTarget<'_>,
+    operation: AdbOperation<'_>,
+) -> Result<(Observation<Vec<u8>>, ProbeStatus), DeviceError> {
+    if target.cancellation.is_cancelled() {
+        return Err(cancellation_error(target.cancellation));
+    }
+    match target
+        .executor
+        .run(target.executable, operation, target.cancellation)
+    {
+        Ok(output) if output.success => Ok((
+            Observation::Available(output.stdout),
+            ProbeStatus::Available,
+        )),
+        Ok(output) => {
+            let diagnostic = output
+                .stdout
+                .iter()
+                .chain(output.stderr.iter())
+                .copied()
+                .map(|byte| byte.to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            let text = String::from_utf8_lossy(&diagnostic);
+            if [
+                "unknown command",
+                "unknown subcommand",
+                "unsupported command",
+                "no such command",
+                "can't find service",
+                "cannot find service",
+                "not supported",
+            ]
+            .iter()
+            .any(|marker| text.contains(marker))
+            {
+                Ok((Observation::Unsupported, ProbeStatus::Unsupported))
+            } else {
+                Ok((Observation::Unavailable, ProbeStatus::Unavailable))
+            }
+        }
+        Err(error) if error.code == DeviceErrorCode::Cancelled => Err(error),
+        Err(error) if error.code == DeviceErrorCode::TimedOut => {
+            Ok((Observation::Unavailable, ProbeStatus::Unavailable))
+        }
+        Err(error) if error.code == DeviceErrorCode::OutputLimitExceeded => {
+            Ok((Observation::Unavailable, ProbeStatus::LimitExceeded))
+        }
+        Err(error) if error.code == DeviceErrorCode::AdbCommandFailed => {
+            Ok((Observation::Unavailable, ProbeStatus::Unavailable))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn read_and_parse_permission_probe<T>(
+    target: &PermissionProbeTarget<'_>,
+    operation: AdbOperation<'_>,
+    parse: impl FnOnce(&[u8]) -> Result<T, DeviceError>,
+) -> Result<(Observation<T>, ProbeStatus), DeviceError> {
+    let (bytes, status) = run_permission_probe(target, operation)?;
+    let Observation::Available(bytes) = bytes else {
+        return Ok((
+            match status {
+                ProbeStatus::Unsupported => Observation::Unsupported,
+                ProbeStatus::Malformed => Observation::Unknown,
+                _ => Observation::Unavailable,
+            },
+            status,
+        ));
+    };
+    match parse(&bytes) {
+        Ok(value) => Ok((Observation::Available(value), ProbeStatus::Available)),
+        Err(error) if error.code == DeviceErrorCode::OutputLimitExceeded => {
+            Ok((Observation::Unavailable, ProbeStatus::LimitExceeded))
+        }
+        Err(error) if error.code == DeviceErrorCode::MalformedResponse => {
+            Ok((Observation::Unknown, ProbeStatus::Malformed))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn read_package_permission_data(
+    target: &PermissionProbeTarget<'_>,
+    package_id: &str,
+    issues: &mut Vec<PermissionIssue>,
+) -> Result<PackagePermissionRead, DeviceError> {
+    let (parsed, status) = read_and_parse_permission_probe(
+        target,
+        AdbOperation::DumpApplicationPermissions {
+            serial: target.serial,
+            transport_id: target.transport_id,
+            package_id,
+        },
+        |bytes| parse_package_permissions(bytes, package_id, target.user_id),
+    )?;
+    match parsed {
+        Observation::Available(data) => {
+            record_probe_issue(
+                issues,
+                status,
+                PermissionIssue::PackagePermissionDataUnavailable,
+                PermissionIssue::PackagePermissionDataMalformed,
+            );
+            if !data.runtime_permissions_observed {
+                add_issue(issues, PermissionIssue::PackagePermissionDataUnavailable);
+            }
+            let permissions = Observation::Available(data.permissions.clone());
+            Ok((Some(data), permissions, status))
+        }
+        Observation::Unavailable => {
+            record_probe_issue(
+                issues,
+                status,
+                PermissionIssue::PackagePermissionDataUnavailable,
+                PermissionIssue::PackagePermissionDataMalformed,
+            );
+            Ok((None, Observation::Unavailable, status))
+        }
+        Observation::Unsupported => {
+            record_probe_issue(
+                issues,
+                status,
+                PermissionIssue::PackagePermissionDataUnavailable,
+                PermissionIssue::PackagePermissionDataMalformed,
+            );
+            Ok((None, Observation::Unsupported, status))
+        }
+        Observation::Unknown => {
+            record_probe_issue(
+                issues,
+                status,
+                PermissionIssue::PackagePermissionDataUnavailable,
+                PermissionIssue::PackagePermissionDataMalformed,
+            );
+            Ok((None, Observation::Unknown, status))
+        }
+    }
+}
+
+fn read_application_app_ops(
+    target: &PermissionProbeTarget<'_>,
+    package_id: &str,
+    issues: &mut Vec<PermissionIssue>,
+) -> Result<(Observation<Vec<ApplicationAppOp>>, ProbeStatus), DeviceError> {
+    let (app_ops, status) = read_and_parse_permission_probe(
+        target,
+        AdbOperation::ReadApplicationAppOps {
+            serial: target.serial,
+            transport_id: target.transport_id,
+            user_id: target.user_id.raw(),
+            package_id,
+        },
+        parse_app_ops,
+    )?;
+    record_probe_issue(
+        issues,
+        status,
+        PermissionIssue::AppOpsUnavailable,
+        PermissionIssue::AppOpsMalformed,
+    );
+    if status == ProbeStatus::Unsupported {
+        add_issue(issues, PermissionIssue::AppOpsUnsupported);
+    }
+    Ok((app_ops, status))
+}
+
+fn read_accessibility_settings(
+    target: &PermissionProbeTarget<'_>,
+    issues: &mut Vec<PermissionIssue>,
+) -> Result<(Observation<Vec<String>>, ProbeStatus), DeviceError> {
+    let (value, status) = read_and_parse_permission_probe(
+        target,
+        AdbOperation::ReadSecureSetting {
+            serial: target.serial,
+            transport_id: target.transport_id,
+            user_id: target.user_id.raw(),
+            key: SecureSettingKey::EnabledAccessibilityServices,
+        },
+        parse_enabled_components,
+    )?;
+    record_probe_issue(
+        issues,
+        status,
+        PermissionIssue::AccessibilitySettingsUnavailable,
+        PermissionIssue::AccessibilitySettingsMalformed,
+    );
+    Ok((value, status))
+}
+
+fn read_notification_settings(
+    target: &PermissionProbeTarget<'_>,
+    issues: &mut Vec<PermissionIssue>,
+) -> Result<(Observation<Vec<String>>, ProbeStatus), DeviceError> {
+    let (value, status) = read_and_parse_permission_probe(
+        target,
+        AdbOperation::ReadSecureSetting {
+            serial: target.serial,
+            transport_id: target.transport_id,
+            user_id: target.user_id.raw(),
+            key: SecureSettingKey::EnabledNotificationListeners,
+        },
+        parse_enabled_components,
+    )?;
+    record_probe_issue(
+        issues,
+        status,
+        PermissionIssue::NotificationListenerSettingsUnavailable,
+        PermissionIssue::NotificationListenerSettingsMalformed,
+    );
+    Ok((value, status))
+}
+
+fn read_device_admins(
+    target: &PermissionProbeTarget<'_>,
+    issues: &mut Vec<PermissionIssue>,
+) -> Result<(Observation<Vec<String>>, ProbeStatus), DeviceError> {
+    let (value, status) = read_and_parse_permission_probe(
+        target,
+        AdbOperation::DumpDevicePolicy {
+            serial: target.serial,
+            transport_id: target.transport_id,
+        },
+        |bytes| parse_device_admin_components(bytes, target.user_id),
+    )?;
+    record_probe_issue(
+        issues,
+        status,
+        PermissionIssue::DevicePolicyDataUnavailable,
+        PermissionIssue::DevicePolicyDataMalformed,
+    );
+    Ok((value, status))
+}
+
+fn read_vpn_setting(
+    target: &PermissionProbeTarget<'_>,
+    issues: &mut Vec<PermissionIssue>,
+) -> Result<(Observation<Option<String>>, ProbeStatus), DeviceError> {
+    let (value, status) = read_and_parse_permission_probe(
+        target,
+        AdbOperation::ReadSecureSetting {
+            serial: target.serial,
+            transport_id: target.transport_id,
+            user_id: target.user_id.raw(),
+            key: SecureSettingKey::AlwaysOnVpnApp,
+        },
+        parse_always_on_vpn_package,
+    )?;
+    record_probe_issue(
+        issues,
+        status,
+        PermissionIssue::AlwaysOnVpnSettingUnavailable,
+        PermissionIssue::AlwaysOnVpnSettingMalformed,
+    );
+    Ok((value, status))
+}
+
+fn read_battery_exemptions(
+    target: &PermissionProbeTarget<'_>,
+    issues: &mut Vec<PermissionIssue>,
+) -> Result<(Observation<Vec<String>>, ProbeStatus), DeviceError> {
+    let (value, status) = read_and_parse_permission_probe(
+        target,
+        AdbOperation::DumpDeviceIdle {
+            serial: target.serial,
+            transport_id: target.transport_id,
+        },
+        parse_device_idle_exemptions,
+    )?;
+    record_probe_issue(
+        issues,
+        status,
+        PermissionIssue::BatteryOptimizationDataUnavailable,
+        PermissionIssue::BatteryOptimizationDataMalformed,
+    );
+    Ok((value, status))
+}
+
+fn record_probe_issue(
+    issues: &mut Vec<PermissionIssue>,
+    status: ProbeStatus,
+    unavailable: PermissionIssue,
+    malformed: PermissionIssue,
+) {
+    match status {
+        ProbeStatus::Unavailable => add_issue(issues, unavailable),
+        ProbeStatus::Unsupported => add_issue(issues, PermissionIssue::PlatformOutputUnsupported),
+        ProbeStatus::Malformed => add_issue(issues, malformed),
+        ProbeStatus::LimitExceeded => add_issue(issues, PermissionIssue::ResponseLimitReached),
+        ProbeStatus::Available => {}
+    }
+}
+
+fn add_issue(issues: &mut Vec<PermissionIssue>, issue: PermissionIssue) {
+    if !issues.contains(&issue) {
+        issues.push(issue);
+    }
+}
+
+fn build_special_access(
+    results: &PermissionProbeResults,
+    package_id: &str,
+) -> Vec<SpecialAccessObservation> {
+    vec![
+        build_app_op_access(
+            SpecialAccessKind::Overlay,
+            "android.permission.SYSTEM_ALERT_WINDOW",
+            "SYSTEM_ALERT_WINDOW",
+            results,
+        ),
+        build_component_access(
+            SpecialAccessKind::Accessibility,
+            PermissionEvidenceSource::AccessibilitySettings,
+            results
+                .package_data
+                .as_ref()
+                .map(|data| &data.accessibility_components),
+            results.package_status,
+            &results.accessibility_settings,
+            package_id,
+        ),
+        build_component_access(
+            SpecialAccessKind::DeviceAdministrator,
+            PermissionEvidenceSource::DevicePolicyManager,
+            results
+                .package_data
+                .as_ref()
+                .map(|data| &data.device_admin_components),
+            results.package_status,
+            &results.admin_components,
+            package_id,
+        ),
+        build_component_access(
+            SpecialAccessKind::NotificationListener,
+            PermissionEvidenceSource::NotificationListenerSettings,
+            results
+                .package_data
+                .as_ref()
+                .map(|data| &data.notification_listener_components),
+            results.package_status,
+            &results.notification_settings,
+            package_id,
+        ),
+        build_app_op_access(
+            SpecialAccessKind::UsageAccess,
+            "android.permission.PACKAGE_USAGE_STATS",
+            "GET_USAGE_STATS",
+            results,
+        ),
+        build_app_op_access(
+            SpecialAccessKind::UnknownApplicationInstall,
+            "android.permission.REQUEST_INSTALL_PACKAGES",
+            "REQUEST_INSTALL_PACKAGES",
+            results,
+        ),
+        build_vpn_access(results, package_id),
+        build_battery_access(results, package_id),
+    ]
+}
+
+fn build_app_op_access(
+    kind: SpecialAccessKind,
+    permission_id: &str,
+    app_op_id: &str,
+    results: &PermissionProbeResults,
+) -> SpecialAccessObservation {
+    let declaration = declared_permission(&results.permissions, permission_id);
+    let app_op = app_op_observation(&results.app_ops, app_op_id);
+    let state = special_state_from_app_op(&app_op);
+    let mut evidence = vec![PermissionEvidence {
+        source: PermissionEvidenceSource::PackageManagerRequestedPermissions,
+        scope: PermissionEvidenceScope::Package,
+    }];
+    evidence.push(app_op_evidence(&results.app_ops, app_op_id));
+    SpecialAccessObservation {
+        kind,
+        declared: declaration,
+        state,
+        app_op,
+        declared_components: Observation::Unsupported,
+        active_components: Observation::Unsupported,
+        evidence,
+    }
+}
+
+fn build_component_access(
+    kind: SpecialAccessKind,
+    source: PermissionEvidenceSource,
+    declared_components: Option<&Vec<String>>,
+    package_status: ProbeStatus,
+    active_components: &Observation<Vec<String>>,
+    package_id: &str,
+) -> SpecialAccessObservation {
+    let declared_components = match declared_components {
+        Some(components) if !components.is_empty() => Observation::Available(components.clone()),
+        _ => package_status_observation(package_status),
+    };
+    let declared = match &declared_components {
+        Observation::Available(components) if !components.is_empty() => {
+            Observation::Available(true)
+        }
+        Observation::Available(_) => Observation::Unknown,
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unknown => Observation::Unknown,
+    };
+    let active_for_package = filter_components(active_components, package_id);
+    let state = match &active_for_package {
+        Observation::Available(components) => Observation::Available(if components.is_empty() {
+            SpecialAccessState::NotEnabled
+        } else {
+            SpecialAccessState::Enabled
+        }),
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unknown => Observation::Unknown,
+    };
+    let declaration_evidence = PermissionEvidence {
+        source: PermissionEvidenceSource::PackageManagerPackageDump,
+        scope: PermissionEvidenceScope::Package,
+    };
+    SpecialAccessObservation {
+        kind,
+        declared,
+        state,
+        app_op: Observation::Unsupported,
+        declared_components,
+        active_components: active_for_package,
+        evidence: vec![
+            declaration_evidence,
+            PermissionEvidence {
+                source,
+                scope: PermissionEvidenceScope::SelectedProfile,
+            },
+        ],
+    }
+}
+
+fn build_vpn_access(
+    results: &PermissionProbeResults,
+    package_id: &str,
+) -> SpecialAccessObservation {
+    let declared_components = match results
+        .package_data
+        .as_ref()
+        .map(|data| &data.vpn_components)
+    {
+        Some(components) if !components.is_empty() => Observation::Available(components.clone()),
+        _ => package_status_observation(results.package_status),
+    };
+    let declared = match &declared_components {
+        Observation::Available(components) if !components.is_empty() => {
+            Observation::Available(true)
+        }
+        Observation::Available(_) => Observation::Unknown,
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unknown => Observation::Unknown,
+    };
+    let state = match &results.vpn_setting {
+        Observation::Available(provider) => {
+            Observation::Available(if provider.as_deref() == Some(package_id) {
+                SpecialAccessState::Configured
+            } else {
+                SpecialAccessState::NotConfigured
+            })
+        }
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unknown => Observation::Unknown,
+    };
+    SpecialAccessObservation {
+        kind: SpecialAccessKind::Vpn,
+        declared,
+        state,
+        app_op: Observation::Unsupported,
+        declared_components,
+        active_components: Observation::Unsupported,
+        evidence: vec![
+            PermissionEvidence {
+                source: PermissionEvidenceSource::PackageManagerPackageDump,
+                scope: PermissionEvidenceScope::Package,
+            },
+            PermissionEvidence {
+                source: PermissionEvidenceSource::AlwaysOnVpnSettings,
+                scope: PermissionEvidenceScope::SelectedProfile,
+            },
+        ],
+    }
+}
+
+fn build_battery_access(
+    results: &PermissionProbeResults,
+    package_id: &str,
+) -> SpecialAccessObservation {
+    let state = match &results.battery_exemptions {
+        Observation::Available(packages) => {
+            Observation::Available(if packages.iter().any(|p| p == package_id) {
+                SpecialAccessState::Exempt
+            } else {
+                SpecialAccessState::NotExempt
+            })
+        }
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unknown => Observation::Unknown,
+    };
+    SpecialAccessObservation {
+        kind: SpecialAccessKind::BatteryOptimizationExemption,
+        declared: Observation::Unsupported,
+        state,
+        app_op: Observation::Unsupported,
+        declared_components: Observation::Unsupported,
+        active_components: Observation::Unsupported,
+        evidence: vec![PermissionEvidence {
+            source: PermissionEvidenceSource::DeviceIdleController,
+            scope: PermissionEvidenceScope::DeviceWide,
+        }],
+    }
+}
+
+fn package_status_observation<T>(status: ProbeStatus) -> Observation<T> {
+    match status {
+        ProbeStatus::Available | ProbeStatus::Malformed => Observation::Unknown,
+        ProbeStatus::Unavailable | ProbeStatus::LimitExceeded => Observation::Unavailable,
+        ProbeStatus::Unsupported => Observation::Unsupported,
+    }
+}
+
+fn declared_permission(
+    permissions: &Observation<Vec<ApplicationPermission>>,
+    permission_id: &str,
+) -> Observation<bool> {
+    match permissions {
+        Observation::Available(permissions) => permissions
+            .iter()
+            .find(|permission| permission.identifier == permission_id)
+            .map(|permission| match permission.request_state {
+                PermissionRequestState::Requested => Observation::Available(true),
+                PermissionRequestState::NotRequested => Observation::Available(false),
+                PermissionRequestState::Unavailable => Observation::Unavailable,
+                PermissionRequestState::Unsupported => Observation::Unsupported,
+                PermissionRequestState::Unknown => Observation::Unknown,
+            })
+            .unwrap_or(Observation::Unknown),
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unknown => Observation::Unknown,
+    }
+}
+
+fn app_op_observation(
+    operations: &Observation<Vec<ApplicationAppOp>>,
+    expected: &str,
+) -> Observation<AppOpsMode> {
+    match operations {
+        Observation::Available(operations) => app_op_mode(operations, expected)
+            .map(|operation| Observation::Available(operation.mode))
+            .unwrap_or(Observation::Unknown),
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unknown => Observation::Unknown,
+    }
+}
+
+fn app_op_evidence(
+    operations: &Observation<Vec<ApplicationAppOp>>,
+    expected: &str,
+) -> PermissionEvidence {
+    if let Observation::Available(operations) = operations
+        && let Some(operation) = app_op_mode(operations, expected)
+    {
+        return operation.evidence;
+    }
+    PermissionEvidence {
+        source: PermissionEvidenceSource::AppOpsShell,
+        scope: PermissionEvidenceScope::SelectedProfile,
+    }
+}
+
+fn special_state_from_app_op(app_op: &Observation<AppOpsMode>) -> Observation<SpecialAccessState> {
+    match app_op {
+        Observation::Available(AppOpsMode::Allowed) => {
+            Observation::Available(SpecialAccessState::Enabled)
+        }
+        Observation::Available(AppOpsMode::Ignored) => {
+            Observation::Available(SpecialAccessState::NotEnabled)
+        }
+        Observation::Available(AppOpsMode::Errored) => {
+            Observation::Available(SpecialAccessState::Denied)
+        }
+        Observation::Available(AppOpsMode::Default) => {
+            Observation::Available(SpecialAccessState::DefaultMode)
+        }
+        Observation::Available(AppOpsMode::Foreground) => {
+            Observation::Available(SpecialAccessState::ForegroundOnly)
+        }
+        Observation::Available(AppOpsMode::Ask | AppOpsMode::Unknown) => Observation::Unknown,
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unknown => Observation::Unknown,
+    }
+}
+
+fn filter_components(
+    components: &Observation<Vec<String>>,
+    package_id: &str,
+) -> Observation<Vec<String>> {
+    match components {
+        Observation::Available(components) => Observation::Available(
+            components
+                .iter()
+                .filter(|component| component.starts_with(&format!("{package_id}/")))
+                .cloned()
+                .collect(),
+        ),
+        Observation::Unavailable => Observation::Unavailable,
+        Observation::Unsupported => Observation::Unsupported,
+        Observation::Unknown => Observation::Unknown,
     }
 }
 
@@ -1129,6 +2037,27 @@ impl ApplicationMetadataService for AdbDeviceService {
     ) -> Result<ApplicationApkMetadata, DeviceError> {
         let _operation = self.lock_operation()?;
         let result = self.read_metadata_inner(user_id, package_id, locale, cancellation);
+        if result.as_ref().is_err_and(|error| {
+            matches!(
+                error.code,
+                DeviceErrorCode::SelectionExpired | DeviceErrorCode::DeviceNotReady
+            )
+        }) {
+            self.invalidate_selection();
+        }
+        result
+    }
+}
+
+impl ApplicationPermissionService for AdbDeviceService {
+    fn read_application_permissions(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ApplicationPermissionReport, DeviceError> {
+        let _operation = self.lock_operation()?;
+        let result = self.read_permissions_inner(user_id, package_id, cancellation);
         if result.as_ref().is_err_and(|error| {
             matches!(
                 error.code,

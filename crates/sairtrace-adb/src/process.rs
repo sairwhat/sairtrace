@@ -19,7 +19,27 @@ const MAX_PACKAGE_DUMP_OUTPUT: usize = 16 * 1024 * 1024;
 const MAX_LAUNCHER_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_APK_PATH_OUTPUT: usize = 16 * 1024;
 const MAX_APK_OUTPUT: usize = 64 * 1024 * 1024;
+const MAX_PERMISSION_PACKAGE_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_PERMISSION_POLICY_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_PERMISSION_IDLE_OUTPUT: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecureSettingKey {
+    EnabledAccessibilityServices,
+    EnabledNotificationListeners,
+    AlwaysOnVpnApp,
+}
+
+impl SecureSettingKey {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::EnabledAccessibilityServices => "enabled_accessibility_services",
+            Self::EnabledNotificationListeners => "enabled_notification_listeners",
+            Self::AlwaysOnVpnApp => "always_on_vpn_app",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AdbOperation<'a> {
@@ -58,6 +78,31 @@ pub(crate) enum AdbOperation<'a> {
         serial: &'a str,
         transport_id: &'a str,
         path: &'a str,
+    },
+    DumpApplicationPermissions {
+        serial: &'a str,
+        transport_id: &'a str,
+        package_id: &'a str,
+    },
+    ReadApplicationAppOps {
+        serial: &'a str,
+        transport_id: &'a str,
+        user_id: u32,
+        package_id: &'a str,
+    },
+    ReadSecureSetting {
+        serial: &'a str,
+        transport_id: &'a str,
+        user_id: u32,
+        key: SecureSettingKey,
+    },
+    DumpDevicePolicy {
+        serial: &'a str,
+        transport_id: &'a str,
+    },
+    DumpDeviceIdle {
+        serial: &'a str,
+        transport_id: &'a str,
     },
 }
 
@@ -175,6 +220,80 @@ impl AdbOperation<'_> {
                 OsString::from("cat"),
                 OsString::from(path),
             ],
+            Self::DumpApplicationPermissions {
+                serial,
+                transport_id,
+                package_id,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("dumpsys"),
+                OsString::from("package"),
+                OsString::from(package_id),
+            ],
+            Self::ReadApplicationAppOps {
+                serial,
+                transport_id,
+                user_id,
+                package_id,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("cmd"),
+                OsString::from("appops"),
+                OsString::from("get"),
+                OsString::from("--user"),
+                OsString::from(user_id.to_string()),
+                OsString::from(package_id),
+            ],
+            Self::ReadSecureSetting {
+                serial,
+                transport_id,
+                user_id,
+                key,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("settings"),
+                OsString::from("--user"),
+                OsString::from(user_id.to_string()),
+                OsString::from("get"),
+                OsString::from("secure"),
+                OsString::from(key.as_str()),
+            ],
+            Self::DumpDevicePolicy {
+                serial,
+                transport_id,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("dumpsys"),
+                OsString::from("device_policy"),
+            ],
+            Self::DumpDeviceIdle {
+                serial,
+                transport_id,
+            } => vec![
+                OsString::from("-s"),
+                OsString::from(serial),
+                OsString::from("-t"),
+                OsString::from(transport_id),
+                OsString::from("shell"),
+                OsString::from("dumpsys"),
+                OsString::from("deviceidle"),
+            ],
         }
     }
 
@@ -189,6 +308,11 @@ impl AdbOperation<'_> {
             Self::QueryLaunchers { .. } => Duration::from_secs(20),
             Self::ResolveApkPaths { .. } => Duration::from_secs(15),
             Self::ReadApk { .. } => Duration::from_secs(45),
+            Self::DumpApplicationPermissions { .. } => Duration::from_secs(15),
+            Self::ReadApplicationAppOps { .. } => Duration::from_secs(8),
+            Self::ReadSecureSetting { .. } => Duration::from_secs(5),
+            Self::DumpDevicePolicy { .. } => Duration::from_secs(15),
+            Self::DumpDeviceIdle { .. } => Duration::from_secs(8),
         }
     }
 
@@ -203,6 +327,12 @@ impl AdbOperation<'_> {
             Self::QueryLaunchers { .. } => MAX_LAUNCHER_OUTPUT,
             Self::ResolveApkPaths { .. } => MAX_APK_PATH_OUTPUT,
             Self::ReadApk { .. } => MAX_APK_OUTPUT,
+            Self::DumpApplicationPermissions { .. } => MAX_PERMISSION_PACKAGE_OUTPUT,
+            Self::ReadApplicationAppOps { .. } | Self::ReadSecureSetting { .. } => {
+                MAX_CONTROL_OUTPUT
+            }
+            Self::DumpDevicePolicy { .. } => MAX_PERMISSION_POLICY_OUTPUT,
+            Self::DumpDeviceIdle { .. } => MAX_PERMISSION_IDLE_OUTPUT,
         }
     }
 }
@@ -210,6 +340,8 @@ impl AdbOperation<'_> {
 #[derive(Debug)]
 pub(crate) struct ProcessOutput {
     pub stdout: Vec<u8>,
+    /// Captured only for bounded command-failure classification; never logged or returned over IPC.
+    pub stderr: Vec<u8>,
     pub success: bool,
 }
 
@@ -362,13 +494,14 @@ fn run_child_with_limits(
         .join()
         .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
         .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
-    let _stderr = stderr_thread
+    let stderr = stderr_thread
         .join()
         .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
         .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
     let status = status.map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
     Ok(ProcessOutput {
         stdout,
+        stderr,
         success: status.success(),
     })
 }
@@ -397,7 +530,9 @@ fn read_bounded<R: Read>(
 mod tests {
     use std::{path::Path, process::Command, thread, time::Duration};
 
-    use super::{AdbOperation, build_adb_command, run_child, run_child_with_limits};
+    use super::{
+        AdbOperation, SecureSettingKey, build_adb_command, run_child, run_child_with_limits,
+    };
     use sairtrace_core::device::{CancellationToken, DeviceErrorCode};
 
     const CHILD_MODE: &str = "SAIRTRACE_ADB_PROCESS_TEST_MODE";
@@ -564,6 +699,115 @@ mod tests {
             .max_output_bytes(),
             64 * 1024 * 1024
         );
+    }
+
+    #[test]
+    fn permission_operations_pin_target_scope_and_use_only_fixed_read_commands() {
+        let dump = AdbOperation::DumpApplicationPermissions {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            package_id: "com.example.app",
+        };
+        let appops = AdbOperation::ReadApplicationAppOps {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            user_id: 10,
+            package_id: "com.example.app",
+        };
+        let setting = AdbOperation::ReadSecureSetting {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            user_id: 10,
+            key: SecureSettingKey::EnabledAccessibilityServices,
+        };
+        let policy = AdbOperation::DumpDevicePolicy {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+        };
+        let idle = AdbOperation::DumpDeviceIdle {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+        };
+        let arguments = |operation: AdbOperation<'_>| {
+            operation
+                .arguments()
+                .into_iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            arguments(dump),
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "dumpsys",
+                "package",
+                "com.example.app"
+            ]
+        );
+        assert_eq!(
+            arguments(appops),
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "cmd",
+                "appops",
+                "get",
+                "--user",
+                "10",
+                "com.example.app"
+            ]
+        );
+        assert_eq!(
+            arguments(setting),
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "settings",
+                "--user",
+                "10",
+                "get",
+                "secure",
+                "enabled_accessibility_services"
+            ]
+        );
+        assert_eq!(
+            arguments(policy),
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "dumpsys",
+                "device_policy"
+            ]
+        );
+        assert_eq!(
+            arguments(idle),
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "dumpsys",
+                "deviceidle"
+            ]
+        );
+        assert!(dump.max_output_bytes() <= 2 * 1024 * 1024);
+        assert!(policy.max_output_bytes() <= 2 * 1024 * 1024);
+        assert!(idle.max_output_bytes() <= 1024 * 1024);
     }
 
     #[test]

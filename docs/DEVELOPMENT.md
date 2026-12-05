@@ -24,6 +24,10 @@ APK metadata inspection also needs the owner-managed Android SDK Build-Tools pac
 
 The Phase 4 Rust dependencies are pinned in `Cargo.lock`: `apk-info-zip` (Apache-2.0) extracts descriptive signer fields; `image` (MIT OR Apache-2.0, PNG/WebP features only) decodes bounded raster icons; `resvg` (Apache-2.0 OR MIT, default features disabled) renders sanitized vector paths; `zip` (MIT, deflate only) reads exact bounded archive entries; and `base64` (MIT OR Apache-2.0) creates the PNG data URL. This is a direct-dependency metadata review, not project license selection or release legal clearance. Transitive notices and release distribution still require review.
 
+### Phase 5 permission analysis
+
+Permission and special-access inspection reuses the selected, authorized ADB connection and requires no extra SDK package or project dependency. Reads are initiated for one selected inventory package and profile. The adapter runs only fixed read-only package-manager, AppOps, secure-settings, device-policy and device-idle operations. It never grants/revokes permissions, changes AppOps, disables services or administrators, or removes packages. Android and OEM output varies; treat unknown/unavailable results as unknown rather than denial. See [ADR 0012](adr/0012-phase-five-permission-analysis.md) for the command and evidence contract.
+
 ## Local verification workflow
 
 Use local incremental verification as the routine path. Keep the existing dependency installation and Cargo target cache. Run `pnpm install --frozen-lockfile` only for a fresh environment or after dependency/lockfile changes. Run `pnpm check` for frontend changes; it covers lint, typecheck, tests and Vite build. When Rust files change, run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings`, and `cargo test --workspace --locked --jobs 1`. Use `cargo check --workspace --locked --jobs 1` or a full `pnpm tauri build --debug --no-bundle` when Rust/native integration changes or phase acceptance requires a desktop build. Avoid repeating unaffected checks.

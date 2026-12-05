@@ -106,6 +106,94 @@ export type ApplicationApkMetadata = {
   }>>;
 };
 
+export type PermissionRequestState =
+  | "requested"
+  | "notRequested"
+  | "unavailable"
+  | "unsupported"
+  | "unknown";
+export type PermissionGrantState =
+  | "granted"
+  | "denied"
+  | "notApplicable"
+  | "unavailable"
+  | "unsupported"
+  | "unknown";
+export type AppOpsMode =
+  | "allowed"
+  | "ignored"
+  | "errored"
+  | "default"
+  | "foreground"
+  | "ask"
+  | "unknown";
+export type PermissionEvidence = {
+  source:
+    | "packageManagerPackageDump"
+    | "packageManagerRequestedPermissions"
+    | "packageManagerInstallPermissions"
+    | "packageManagerRuntimePermissions"
+    | "appOpsShell"
+    | "accessibilitySettings"
+    | "notificationListenerSettings"
+    | "alwaysOnVpnSettings"
+    | "devicePolicyManager"
+    | "deviceIdleController";
+  scope: "package" | "selectedProfile" | "applicationUid" | "deviceWide";
+};
+export type ApplicationPermission = {
+  identifier: string;
+  requestState: PermissionRequestState;
+  grantState: PermissionGrantState;
+  evidence: PermissionEvidence[];
+};
+export type ApplicationAppOp = {
+  identifier: string;
+  mode: AppOpsMode;
+  scope: PermissionEvidence["scope"];
+  evidence: PermissionEvidence;
+};
+export type SpecialAccessKind =
+  | "overlay"
+  | "accessibility"
+  | "deviceAdministrator"
+  | "notificationListener"
+  | "usageAccess"
+  | "unknownApplicationInstall"
+  | "vpn"
+  | "batteryOptimizationExemption";
+export type SpecialAccessState =
+  | "enabled"
+  | "notEnabled"
+  | "denied"
+  | "foregroundOnly"
+  | "defaultMode"
+  | "configured"
+  | "notConfigured"
+  | "exempt"
+  | "notExempt";
+export type SpecialAccessObservation = {
+  kind: SpecialAccessKind;
+  declared: Observation<boolean>;
+  state: Observation<SpecialAccessState>;
+  appOp: Observation<AppOpsMode>;
+  declaredComponents: Observation<string[]>;
+  activeComponents: Observation<string[]>;
+  evidence: PermissionEvidence[];
+};
+export type ApplicationPermissionReport = {
+  deviceId: number;
+  sessionRevision: number;
+  userId: number;
+  packageId: string;
+  permissions: Observation<ApplicationPermission[]>;
+  appOps: Observation<ApplicationAppOp[]>;
+  specialAccess: SpecialAccessObservation[];
+  completeness: "complete" | "partial";
+  issues: string[];
+  limitations: string[];
+};
+
 export async function listApplicationUsers(operationId: string): Promise<ApplicationUsersSnapshot> {
   return invoke<ApplicationUsersSnapshot>("list_application_users", { operationId });
 }
@@ -128,5 +216,17 @@ export async function readApplicationMetadata(
     userId,
     packageId,
     locale,
+  });
+}
+
+export async function readApplicationPermissions(
+  operationId: string,
+  userId: number,
+  packageId: string,
+): Promise<ApplicationPermissionReport> {
+  return invoke<ApplicationPermissionReport>("read_application_permissions", {
+    operationId,
+    userId,
+    packageId,
   });
 }

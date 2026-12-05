@@ -3,10 +3,11 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { listApplicationUsers, readApplicationInventory, readApplicationMetadata, cancelDeviceOperation } = vi.hoisted(() => ({
+const { listApplicationUsers, readApplicationInventory, readApplicationMetadata, readApplicationPermissions, cancelDeviceOperation } = vi.hoisted(() => ({
   listApplicationUsers: vi.fn(),
   readApplicationInventory: vi.fn(),
   readApplicationMetadata: vi.fn(),
+  readApplicationPermissions: vi.fn(),
   cancelDeviceOperation: vi.fn(),
 }));
 
@@ -14,6 +15,7 @@ vi.mock("../applicationApi", () => ({
   listApplicationUsers,
   readApplicationInventory,
   readApplicationMetadata,
+  readApplicationPermissions,
 }));
 
 vi.mock("../deviceApi", () => ({
@@ -36,7 +38,103 @@ beforeEach(() => {
   });
   cancelDeviceOperation.mockResolvedValue(true);
   readApplicationMetadata.mockReset();
+  readApplicationPermissions.mockReset();
 });
+
+function singleApplicationInventory(packageId = "com.example.permissions", sessionRevision = 4) {
+  return {
+    deviceId: 9,
+    sessionRevision,
+    user: { id: 0, kind: "primary" },
+    completeness: "complete" as const,
+    issues: [],
+    applications: [{
+      packageId,
+      versionName: { state: "available", value: "1.0" },
+      versionCode: { state: "available", value: "1" },
+      uid: { state: "available", value: 10123 },
+      kind: "thirdParty",
+      enabledState: "enabled",
+      installerPackage: { state: "unavailable" },
+      firstInstallTime: { state: "unavailable" },
+      lastUpdateTime: { state: "unavailable" },
+      launcherVisibility: "visible",
+    }],
+  };
+}
+
+function permissionReport(packageId = "com.example.permissions", sessionRevision = 4) {
+  return {
+    deviceId: 9,
+    sessionRevision,
+    userId: 0,
+    packageId,
+    permissions: {
+      state: "available",
+      value: [
+        {
+          identifier: "android.permission.ACCESS_FINE_LOCATION",
+          requestState: "requested",
+          grantState: "granted",
+          evidence: [{ source: "packageManagerRuntimePermissions", scope: "selectedProfile" }],
+        },
+        {
+          identifier: "android.permission.BLUETOOTH_SCAN",
+          requestState: "requested",
+          grantState: "unknown",
+          evidence: [{ source: "packageManagerRequestedPermissions", scope: "package" }],
+        },
+        {
+          identifier: "android.permission.SYSTEM_ALERT_WINDOW",
+          requestState: "notRequested",
+          grantState: "notApplicable",
+          evidence: [{ source: "packageManagerRequestedPermissions", scope: "package" }],
+        },
+      ],
+    },
+    appOps: {
+      state: "available",
+      value: [{
+        identifier: "SYSTEM_ALERT_WINDOW",
+        mode: "default",
+        scope: "applicationUid",
+        evidence: { source: "appOpsShell", scope: "applicationUid" },
+      }],
+    },
+    specialAccess: [
+      {
+        kind: "overlay",
+        declared: { state: "available", value: false },
+        state: { state: "available", value: "defaultMode" },
+        appOp: { state: "available", value: "default" },
+        declaredComponents: { state: "unsupported" },
+        activeComponents: { state: "unsupported" },
+        evidence: [{ source: "appOpsShell", scope: "applicationUid" }],
+      },
+      {
+        kind: "accessibility",
+        declared: { state: "unknown" },
+        state: { state: "unknown" },
+        appOp: { state: "unsupported" },
+        declaredComponents: { state: "unknown" },
+        activeComponents: { state: "unknown" },
+        evidence: [{ source: "accessibilitySettings", scope: "selectedProfile" }],
+      },
+      {
+        kind: "batteryOptimizationExemption",
+        declared: { state: "unsupported" },
+        state: { state: "available", value: "exempt" },
+        appOp: { state: "unsupported" },
+        declaredComponents: { state: "unsupported" },
+        activeComponents: { state: "unsupported" },
+        evidence: [{ source: "deviceIdleController", scope: "deviceWide" }],
+      },
+    ],
+    completeness: "partial",
+    issues: ["platformOutputUnsupported"],
+    limitations: ["batteryOptimizationListIsDeviceWide", "alwaysOnVpnConfigurationDoesNotProveActiveTunnel"],
+  };
+}
 
 describe("application inventory", () => {
   it("does not request package information without a selected session", () => {
@@ -170,6 +268,68 @@ describe("application inventory", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(list.querySelectorAll("li")).toHaveLength(5);
     expect(screen.getByText("Page 3 of 3")).toBeTruthy();
+  });
+
+  it("explains granted and unknown permission states in Simple Mode without exposing identifiers", async () => {
+    const user = userEvent.setup();
+    readApplicationInventory.mockResolvedValue(singleApplicationInventory());
+    readApplicationPermissions.mockResolvedValue(permissionReport());
+    render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="simple" />);
+    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+    await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
+    await user.click(screen.getByText("Permissions and special access"));
+    await user.click(screen.getByRole("button", { name: "Inspect permissions" }));
+
+    expect(await screen.findByText("Precise location")).toBeTruthy();
+    expect(screen.getByText("Granted by Android")).toBeTruthy();
+    expect(screen.getByText("Additional Android permission")).toBeTruthy();
+    expect(screen.getAllByText("Unknown").length).toBeGreaterThan(0);
+    expect(screen.getByText("Default mode; effective access is not established")).toBeTruthy();
+    expect(screen.getByText(/device scope/)).toBeTruthy();
+    expect(screen.queryByText("android.permission.ACCESS_FINE_LOCATION")).toBeNull();
+
+    await user.selectOptions(screen.getByLabelText("State"), "denied");
+    expect(screen.queryByText("Precise location")).toBeNull();
+    expect(screen.queryByText("Additional Android permission")).toBeNull();
+  });
+
+  it("shows permission identifiers, AppOps modes, and evidence in Advanced Mode", async () => {
+    const user = userEvent.setup();
+    readApplicationInventory.mockResolvedValue(singleApplicationInventory());
+    readApplicationPermissions.mockResolvedValue(permissionReport());
+    render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
+    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+    await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
+    await user.click(screen.getByText("Permissions and special access"));
+    await user.click(screen.getByRole("button", { name: "Inspect permissions" }));
+
+    expect(await screen.findByText("android.permission.ACCESS_FINE_LOCATION")).toBeTruthy();
+    const appOps = screen.getByRole("heading", { name: "AppOps modes" }).parentElement;
+    expect(appOps?.textContent).toContain("SYSTEM_ALERT_WINDOW: default");
+    expect(appOps?.textContent).toContain("applicationUid; appOpsShell");
+    expect(screen.getAllByText("AppOps: Not applicable").length).toBeGreaterThan(0);
+    expect(screen.getByText("Capability declared: Not applicable")).toBeTruthy();
+    expect(screen.getByText(/AppOps Default is not proof of allow or deny/)).toBeTruthy();
+  });
+
+  it("discards a permission report after the selected transport session changes", async () => {
+    let resolveReport: ((value: unknown) => void) | undefined;
+    const user = userEvent.setup();
+    readApplicationInventory.mockResolvedValue(singleApplicationInventory());
+    readApplicationPermissions.mockReturnValue(new Promise((resolve) => { resolveReport = resolve; }));
+    const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
+    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+    await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
+    await user.click(screen.getByText("Permissions and special access"));
+    await user.click(screen.getByRole("button", { name: "Inspect permissions" }));
+
+    view.rerender(<ApplicationInventoryPanel deviceId={9} sessionRevision={5} />);
+    await waitFor(() => expect(cancelDeviceOperation).toHaveBeenCalled());
+    await act(async () => resolveReport?.(permissionReport("com.example.permissions", 4)));
+    expect(screen.queryByText("Precise location")).toBeNull();
   });
 
   it("loads localized APK labels, raster icons, manifest details, and descriptive signer data", async () => {

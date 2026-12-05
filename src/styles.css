@@ -1505,3 +1505,148 @@ main:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+.permission-analysis {
+  margin: 16px 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--st-line);
+  border-bottom: 1px solid var(--st-line);
+}
+
+.permission-analysis > summary {
+  color: var(--st-ink);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.permission-analysis > summary:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--st-accent);
+  outline-offset: 3px;
+}
+
+.permission-report {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.permission-explanation {
+  margin: 0;
+  color: var(--st-ink-muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.permission-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 0.8fr);
+  gap: 9px;
+}
+
+.permission-filters label {
+  display: grid;
+  gap: 5px;
+  color: var(--st-ink-muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.permission-filters input,
+.permission-filters select {
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 9px;
+  border: 1px solid var(--st-line);
+  border-radius: 8px;
+  background: white;
+  color: var(--st-ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+.permission-report h4 {
+  margin: 5px 0 0;
+  color: var(--st-ink);
+  font-size: 12px;
+}
+
+.permission-list,
+.special-access-list,
+.app-ops-list > ul,
+.permission-limitations {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.permission-list > li,
+.special-access-list > li {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid var(--st-line);
+  border-radius: 8px;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+
+.permission-list strong,
+.special-access-list strong {
+  color: var(--st-ink);
+  font-size: 11px;
+}
+
+.permission-list span,
+.special-access-list span {
+  color: var(--st-accent-dark);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.permission-list small,
+.special-access-list small,
+.app-ops-list small {
+  color: var(--st-ink-muted);
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.permission-advanced-detail {
+  display: grid;
+  gap: 3px;
+  margin-top: 5px;
+  color: var(--st-ink-muted);
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+
+.app-ops-list {
+  display: grid;
+  gap: 8px;
+}
+
+.app-ops-list > ul > li,
+.permission-limitations > li,
+.permission-issue-list {
+  color: var(--st-ink-muted);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.app-ops-list code {
+  color: var(--st-ink);
+  font-size: 10px;
+}
+
+@media (max-width: 560px) {
+  .permission-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

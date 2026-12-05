@@ -13,7 +13,7 @@ Priority: M = initial core release must satisfy; S = planned improvement; L = la
 | INV-03 | M | Detail view: package/version, user, system status, enabled state, install source/timestamps and permissions when available; preserve provenance. |
 | APK-01 | M | Read installed APK paths where permitted; inspect base and split manifest/resource metadata, localized labels, icon state/resources and extracted signing-certificate fields; never execute APK. Certificate extraction alone must not be presented as signature verification or trust. |
 | APK-02 | S | Local APK file analysis; SHA-256 and verified signer information; bounded archive parsing. |
-| PER-01 | M | Distinguish declared permissions, actual grants, app ops and enabled special access; unsupported probes are unknown. |
+| PER-01 | M | Distinguish declared permissions, actual grants, AppOps modes and enabled special access. Represent unavailable, unsupported and unknown states separately; missing information is never treated as denied. |
 | DET-01 | M | Deterministic versioned rules yield explanations, evidence and uncertainty; blank icon/name alone never confirms malware. |
 | DET-02 | M | Scan summary includes coverage, failures, rule version and timestamp; cancellation returns partial results with no false clean status. |
 | TRACE-01 | M | User-initiated, bounded session can correlate observable foreground/window/log evidence with an incident marker; report alternatives and limitations. |
@@ -32,6 +32,8 @@ Priority: M = initial core release must satisfy; S = planned improvement; L = la
 Phase 3 implements the package/version/user/system/enabled/installer/timestamp and launcher-visibility subset of INV-01 through INV-03. Package labels/icons, permissions, findings and threat scoring are not collected in Phase 3; their absence is not reported as a negative finding. Inventory results cover what Android's package manager exposes for the selected profile through ADB and disclose visibility limitations.
 
 Phase 4 implements the APK-01 metadata subset for one explicitly selected inventory package: bounded read-only base/split APK transfer, localized label states, supported raster/adaptive/vector icon rendering, manifest fields and descriptive signer certificate extraction. Data remains in memory except for a short-lived APK copy needed by AAPT2. The local cache is bounded and session/profile/package/version/update-time scoped. The user must provide official SDK Build-Tools containing AAPT2. Signature validity/trust, local APK-file analysis, permissions, threat scoring and mutations remain outside Phase 4. Unavailable or unsupported AAPT2/resource output stays explicit, and the package ID remains the display fallback.
+
+Phase 5 implements the PER-01 inspection subset as an on-demand, read-only report for one inventory package and one explicitly selected Android profile. The independent Rust core represents requested permissions, explicit package/profile grants, AppOps modes, and selected-profile or device-wide special-access observations with source/scope evidence. Android output that is missing, malformed, unsupported, inaccessible, or ambiguous is not converted to denial. The initial probes cover overlay, usage, and install-source AppOps; enabled accessibility services; active device administrators; notification listeners; always-on VPN configuration; and the device-idle exemption lists. AppOps are never changed. These observations do not produce threat scores or malicious-app classifications.
 
 ## Nonfunctional requirements
 
