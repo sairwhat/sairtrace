@@ -2349,6 +2349,41 @@ application-icon-xxxhdpi:'res/mipmap-xxxhdpi/icon.webp'
     }
 
     #[test]
+    fn staged_apk_is_removed_after_success_failure_and_cancellation() {
+        for (outcome, expected_error) in [
+            ("success", None),
+            ("failure", Some(DeviceErrorCode::ApkMalformed)),
+            ("cancelled", Some(DeviceErrorCode::Cancelled)),
+        ] {
+            let mut stage_path = None;
+            let cancellation = CancellationToken::new();
+            if outcome == "cancelled" {
+                cancellation.cancel();
+            }
+            let result = (|| {
+                let staged = StagedApk::create()?;
+                stage_path = Some(staged.path().to_owned());
+                fs::write(staged.path(), b"short-lived test artifact")
+                    .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+                if cancellation.is_cancelled() {
+                    return Err(DeviceError::new(DeviceErrorCode::Cancelled));
+                }
+                if outcome == "failure" {
+                    return Err(DeviceError::new(DeviceErrorCode::ApkMalformed));
+                }
+                Ok(())
+            })();
+            assert_eq!(result.err().map(|error| error.code), expected_error);
+            assert!(
+                !stage_path
+                    .expect("stage created before operation outcome")
+                    .exists(),
+                "temporary APK stage must be removed after {outcome}"
+            );
+        }
+    }
+
+    #[test]
     fn vector_drawable_is_rendered_from_allowlisted_paths_into_a_bounded_png_thumbnail() {
         let tree = "E: vector (line=1)\n A: android:viewportWidth(0x010103e2)=24.000000\n A: android:viewportHeight(0x010103e3)=24.000000\n E: path (line=2)\n  A: android:pathData(0x01010405)=M 2,2 L 22,2 L 22,22 L 2,22 Z\n  A: android:fillColor(0x010101a5)=#ffff0000\n";
         let rendered = render_vector(tree, &HashMap::new()).expect("valid vector paths");
