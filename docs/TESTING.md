@@ -351,7 +351,7 @@ Owner acceptance (2026-12-05): Phase 5 and stabilization accepted. The owner man
 
 ## Phase 6 threat detection implementation verification (2026-12-05)
 
-Branch: `feature/phase-6-threat-detection`; Phase 6 implementation was explicitly authorized on 2026-12-05. This record does not record owner acceptance, authorize merge, or authorize Phase 7. All real-device operations remain read-only. Local checks used the documented process-scoped low-memory Cargo settings (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_PROFILE_DEV_DEBUG=0`), offline dependency resolution, and the existing incremental build artifacts. GitHub Actions were not triggered; dependencies were not reinstalled; no clean build or release build was run.
+Branch: `feature/phase-6-threat-detection`; implementation commit `24bb70d`. Phase 6 implementation was explicitly authorized on 2026-12-05. This record does not record owner acceptance, authorize merge, or authorize Phase 7. All real-device operations remain read-only. Local checks used the documented process-scoped low-memory Cargo settings (`CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_PROFILE_DEV_DEBUG=0`), offline dependency resolution, and the existing incremental build artifacts. GitHub Actions were not triggered; dependencies were not reinstalled; no clean build or release build was run.
 
 | Command / check | Result |
 | --- | --- |

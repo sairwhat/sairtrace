@@ -1,6 +1,6 @@
 # ADR 0014: Deterministic threat review and bounded scans
 
-- Status: Authorized; implementation is on `feature/phase-6-threat-detection`; owner acceptance and merge pending.
+- Status: Authorized; implementation commit `24bb70d` is on `feature/phase-6-threat-detection`; device/UI verification, owner acceptance, and merge pending.
 - Date: 2026-12-05.
 - Approval: The owner authorized Phase 6 implementation, read-only Galaxy A71 verification, and branch management. This ADR records the implementation decision; it does not authorize merge or Phase 7.
 

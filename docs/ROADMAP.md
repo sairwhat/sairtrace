@@ -82,7 +82,7 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 6 record
 
-- Phase / branch / commit: 6 Threat Detection Engine / `feature/phase-6-threat-detection` / authorized implementation in progress.
+- Phase / branch / commit: 6 Threat Detection Engine / `feature/phase-6-threat-detection` / implementation `24bb70d`.
 - Authorization (date and scope): Owner authorized Phase 6 on 2026-12-05 for deterministic, explainable detection in the independent Rust core; versioned rules over normalized evidence with provenance/reliability/freshness/coverage; separate concern, confidence and coverage; Quick, recommended Smart, and budget-bounded Deep scans; progressive/cancellable results; UI integration; automated benign, synthetic-concern, incomplete-evidence, resource-limit and stale-session tests; and actual read-only Galaxy A71 verification. All device operations remain read-only. Live behavioral tracing, permission or AppOps changes, disabling, quarantine, uninstallation, automatic remediation and Phase 7 are excluded.
 - Implementation status: Implemented and locally verified; branch remains unmerged pending owner acceptance. Threat-scoring accuracy is not validated and no malware-detection performance claim is authorized.
 - Checks and evidence: 116 workspace Rust tests, Clippy with warnings denied, formatting, 33 frontend tests plus lint/typecheck/Vite build, and the incremental native Tauri debug build passed. See [TESTING](TESTING.md). The running desktop app and authorized phone are ready for owner-operated scan verification; actual scan results have not yet been reported and are not claimed.
