@@ -6,6 +6,8 @@ import { DevicePanel } from "./components/DevicePanel";
 import { ApplicationInventoryPanel } from "./components/ApplicationInventoryPanel";
 import { ThreatScanPanel } from "./components/ThreatScanPanel";
 import { SettingsPanel, type ThemePreference, type ViewingModePreference } from "./components/SettingsPanel";
+import { Button } from "./components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "./components/ui/tabs";
 import type { DeviceSessionView } from "./components/DevicePanel";
 import type { DeviceSnapshot } from "./deviceApi";
 import type { ScanStrategy, ThreatScanReport } from "./detectionApi";
@@ -25,9 +27,9 @@ const futureViews: Array<{ id: ViewId; label: string; icon: NavigationIconName }
 ];
 
 const viewContent: Record<ViewId, { title: string; description: string; eyebrow: string }> = {
-  overview: { title: "Device overview", description: "A clear view of the selected Android device and its current inspection state.", eyebrow: "WORKSPACE / OVERVIEW" },
-  inventory: { title: "Application inventory", description: "Review what Android reports for the selected profile.", eyebrow: "WORKSPACE / INVENTORY" },
-  detection: { title: "Threat detection", description: "Review bounded, explainable indicators from the selected device.", eyebrow: "WORKSPACE / DETECTION" },
+  overview: { title: "Device overview", description: "Connection, profile and recent inspection coverage.", eyebrow: "DEVICE / OVERVIEW" },
+  inventory: { title: "Application inventory", description: "Search installed packages and inspect their reported details.", eyebrow: "DEVICE / APPLICATIONS" },
+  detection: { title: "Threat detection", description: "Run bounded checks and review the evidence Android exposes.", eyebrow: "DEVICE / THREAT DETECTION" },
   trace: { title: "Activity trace", description: "This module is planned for a later phase.", eyebrow: "WORKSPACE / ACTIVITY TRACE" },
   history: { title: "History", description: "Local scan history is not available yet.", eyebrow: "WORKSPACE / HISTORY" },
   settings: { title: "Settings", description: "Set up SairTrace to work the way you prefer.", eyebrow: "PREFERENCES / SETTINGS" },
@@ -130,13 +132,15 @@ export function App() {
               <span>{selectedDevice?.modelHint ?? "Select device"}</span>
               <small>{selectedDevice ? deviceStateLabel(selectedDevice.state) : "Overview"}</small>
             </button>
-            <div className="mode-control" role="group" aria-label="Information mode">
-              <button aria-pressed={mode === "simple"} className={mode === "simple" ? "mode-button is-selected" : "mode-button"} onClick={() => setMode("simple")} type="button">Simple</button>
-              <button aria-pressed={mode === "advanced"} className={mode === "advanced" ? "mode-button is-selected" : "mode-button"} onClick={() => setMode("advanced")} type="button">Advanced</button>
-            </div>
-            <button className="button-primary topbar-scan-button" onClick={openScan} type="button">
+            <Tabs className="mode-control" value={mode} onValueChange={(value) => { if (value === "simple" || value === "advanced") setMode(value); }}>
+              <TabsList aria-label="Information mode">
+                <TabsTrigger value="simple">Simple</TabsTrigger>
+                <TabsTrigger value="advanced">Advanced</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <Button className="topbar-scan-button" onClick={openScan} size="small" variant="primary" type="button">
               <NavigationIcon name="detection" /><span>{deviceSession.selectedDeviceId === null ? "Connect device" : "Start scan"}</span>
-            </button>
+            </Button>
           </div>
         </header>
 

@@ -2,7 +2,17 @@
 
 @theme inline {
   --color-canvas: var(--st-canvas);
+  --color-surface: var(--st-surface);
+  --color-surface-raised: var(--st-surface-raised);
+  --color-surface-muted: var(--st-surface-muted);
   --color-ink: var(--st-ink);
+  --color-ink-soft: var(--st-ink-soft);
+  --color-ink-muted: var(--st-ink-muted);
+  --color-line: var(--st-line);
+  --color-accent: var(--st-accent);
+  --color-accent-soft: var(--st-accent-soft);
+  --color-warning: var(--st-warning);
+  --color-danger: var(--st-danger);
   --font-sans: var(--st-font);
 }
 

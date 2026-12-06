@@ -1,3 +1,6 @@
+import { AlertCircle, CircleHelp, FolderOpen, LoaderCircle } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+
 export type StateKind = "empty" | "unavailable" | "loading" | "error";
 
 type StatePanelProps = {
@@ -13,19 +16,24 @@ const stateLabels: Record<StateKind, string> = {
   error: "Something went wrong",
 };
 
-export function StatePanel({ kind, title, description }: StatePanelProps) {
-  const isError = kind === "error";
-  const role = isError ? "alert" : "status";
+const stateIcons: Record<StateKind, LucideIcon> = {
+  empty: FolderOpen,
+  unavailable: CircleHelp,
+  loading: LoaderCircle,
+  error: AlertCircle,
+};
 
+export function StatePanel({ kind, title, description }: StatePanelProps) {
+  const Icon = stateIcons[kind];
   return (
     <section
       aria-busy={kind === "loading" ? true : undefined}
-      aria-live={isError ? "assertive" : "polite"}
+      aria-live={kind === "error" ? "assertive" : "polite"}
       className={`state-panel state-panel--${kind}`}
-      role={role}
+      role={kind === "error" ? "alert" : "status"}
     >
       <span className="state-symbol" aria-hidden="true">
-        {kind === "loading" ? <span className="state-spinner" /> : stateSymbols[kind]}
+        <Icon aria-hidden="true" className={kind === "loading" ? "state-icon is-spinning" : "state-icon"} size={22} strokeWidth={1.8} />
       </span>
       <div className="state-copy">
         <p className="state-label">{stateLabels[kind]}</p>
@@ -35,9 +43,3 @@ export function StatePanel({ kind, title, description }: StatePanelProps) {
     </section>
   );
 }
-
-const stateSymbols: Record<Exclude<StateKind, "loading">, string> = {
-  empty: "—",
-  unavailable: "!",
-  error: "×",
-};

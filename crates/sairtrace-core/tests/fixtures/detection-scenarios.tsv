@@ -1,0 +1,17 @@
+# id|kind|label|icon|metadata|permission|sensitive|overlay|accessibility|admin|launcher|expected_rule_ids|classification
+ordinary_third_party|thirdParty|available|available|available|complete|0|0|0|0|visible|-|NoConcerningFindings
+legitimate_background_system|system|available|available|available|complete|0|0|0|0|notVisible|-|NoConcerningFindings
+sideload_and_sensitive_permission_alone|thirdParty|available|available|available|complete|1|0|0|0|visible|-|NoConcerningFindings
+confirmed_blank_label|thirdParty|whitespaceOnly|available|available|skipped|0|0|0|0|visible|SAIRTRACE-IDENTITY-001/v1|ReviewSuggested
+confirmed_transparent_icon|thirdParty|available|fullyTransparent|available|skipped|0|0|0|0|visible|SAIRTRACE-IDENTITY-001/v1|ReviewSuggested
+confirmed_missing_icon|thirdParty|available|missing|available|skipped|0|0|0|0|visible|SAIRTRACE-IDENTITY-001/v1|ReviewSuggested
+concealment_and_access|thirdParty|blank|missing|available|complete|0|0|1|0|notVisible|SAIRTRACE-COMB-001/v1,SAIRTRACE-IDENTITY-001/v1|ReviewSuggested
+blank_transparent_accessibility_admin|thirdParty|blank|fullyTransparent|available|complete|0|0|1|1|visible|SAIRTRACE-COMB-001/v1,SAIRTRACE-COMB-003/v1,SAIRTRACE-IDENTITY-001/v1|HighConcern
+sensitive_permission_overlay_accessibility|thirdParty|available|available|available|complete|1|1|1|0|visible|SAIRTRACE-COMB-002/v1|ElevatedConcern
+framework_owned_icon_unavailable|thirdParty|available|unavailable|available|complete|0|0|0|0|visible|-|NoConcerningFindings
+unsupported_icon_resource_format|thirdParty|available|unsupported|available|complete|0|0|0|0|visible|-|NoConcerningFindings
+failed_extraction_not_missing|system|blank|missing|failed|skipped|0|0|0|0|notVisible|-|InsufficientEvidence
+partial_metadata_with_direct_blank_label|thirdParty|blank|available|partial|skipped|0|0|0|0|visible|SAIRTRACE-IDENTITY-001/v1|ReviewSuggested
+partial_permissions_do_not_infer_grant|thirdParty|available|available|skipped|partial|1|1|1|0|visible|-|InsufficientEvidence
+conflicting_overlay_mode|thirdParty|blank|missing|available|conflicting|0|1|0|0|visible|SAIRTRACE-IDENTITY-001/v1|ReviewSuggested
+no_detail_inspection_scheduled|system|unknown|unknown|skipped|skipped|0|0|0|0|notVisible|-|NotInspected

@@ -38,14 +38,14 @@ describe("SairTrace workstation shell", () => {
   it("persists the information mode across navigation and restarts", async () => {
     const user = userEvent.setup();
     const { unmount } = render(<App />);
-    await user.click(screen.getByRole("button", { name: "Advanced" }));
+    await user.click(screen.getByRole("tab", { name: "Advanced" }));
     await user.click(screen.getByRole("button", { name: "App inventory" }));
-    expect(screen.getByRole("button", { name: "Advanced" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Advanced" }).getAttribute("aria-selected")).toBe("true");
     expect(window.localStorage.getItem("st.mode")).toBe("advanced");
 
     unmount();
     render(<App />);
-    expect(screen.getByRole("button", { name: "Advanced" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Advanced" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("exposes only supported settings and applies theme and scan defaults locally", async () => {

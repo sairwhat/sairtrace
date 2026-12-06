@@ -16,7 +16,8 @@ export type ApplicationClassification =
   | "reviewSuggested"
   | "elevatedConcern"
   | "highConcern"
-  | "insufficientEvidence";
+  | "insufficientEvidence"
+  | "notInspected";
 
 export type EvidenceFact = {
   code: string;
@@ -76,6 +77,8 @@ export type ScanCoverage = {
   totalApplications: number;
   permissionInspected: number;
   metadataInspected: number;
+  metadataTriageInspected: number;
+  metadataCoverageSampled: number;
   partialApplications: number;
   failedSections: number;
   skippedSections: number;

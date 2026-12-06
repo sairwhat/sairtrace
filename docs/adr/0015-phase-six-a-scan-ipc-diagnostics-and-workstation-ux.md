@@ -1,6 +1,6 @@
 # ADR 0015: Phase 6A scan IPC, diagnostics, and workstation UX
 
-- Status: Phase 6A authorized and implementation locally verified; owner visual/device acceptance pending. Phase 6 approval and merge are not authorized by this ADR.
+- Status: Historical Phase 6A decision; its owner authorization and implementation evidence are retained below. Phase 6B supersedes its decision to defer accessible UI primitive dependencies; see the authorized follow-up in [ADR 0016](0016-phase-six-b-detection-and-workstation-design.md). Owner visual/detection acceptance and Phase 6 merge remain pending.
 - Date: 2026-12-06.
 - Approval: The owner authorized Phase 6A stabilization, diagnostics, redesign, local and read-only Galaxy A71 verification, documentation, and branch commit/push. The owner explicitly withheld Phase 6 acceptance, merge, and Phase 7.
 
@@ -31,6 +31,14 @@ Retain the existing React, TypeScript, and Tailwind 4 stack. Use local accessibl
 The first scan failure is addressed at the authorization boundary rather than hidden by fallback UI. Progress only exists for the command that owns it. IPC ACL failures can be distinguished from ADB errors. Users can copy useful but redacted diagnostics. The shell provides consistent overview, inventory, detection, settings, and planned-module surfaces with persistent presentation preferences and transient device data.
 
 Automated tests and a rebuilt executable cannot replace owner visual acceptance or live device scan checks. Smart/Quick/Deep remain subject to the existing fixed resource budgets. This ADR does not claim detection accuracy, approve Phase 6, authorize merge, or permit Phase 7.
+
+## Phase 6B follow-up (2026-12-06)
+
+The owner authorized a further redesign after rejecting the 6A visual result and reported a Galaxy A71 Smart Scan with 475 packages, 12 permission inspections, zero APK metadata inspections, 463 uninspected apps, 0 APK bytes, and 7.8 seconds. This showed that a technically completed scan did not provide useful identity coverage; it did not justify larger budgets or lower rule thresholds.
+
+The 6B implementation retains all strategy resource limits and adds a separate rotating metadata sample selected from the whole inventory without consulting permission results. Both sample and triage ordering prioritize third-party applications. Confirmed blank labels and genuinely absent/transparent icons receive a low-level identity-review observation; extraction failures and unavailable framework-owned icon resources remain non-findings. Scheduler skips use `NotInspected` rather than `InsufficientEvidence`. Sanitized core scenarios and a separate benign Android fixture project were added; the APK project is unbuilt and uninstalled pending an isolated SDK/emulator environment.
+
+For the rejected visual design, 6B adds local semantic Button/Badge/Input/Select/Tabs components, uses Radix Select/Tabs and Lucide iconography, and changes inventory to a compact table/detail workspace with redesigned scan presentation. Light/dark/system semantic surfaces share tokens. The package page retains 100-row pagination; TanStack Table/Virtual was reviewed but not justified by this bound. Typography uses local Windows system fonts without remote fetching. These dependencies and surfaces are recorded in ADR 0016; manual visual acceptance remains pending.
 
 ## References
 

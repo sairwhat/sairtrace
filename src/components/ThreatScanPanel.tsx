@@ -13,6 +13,10 @@ import { cancelDeviceOperation, DeviceApiError, isDesktopShell, toDeviceApiError
 import { listApplicationUsers, type AndroidUser, type ApplicationUsersSnapshot } from "../applicationApi";
 import { OperationErrorPanel } from "./OperationErrorPanel";
 import { StatePanel } from "./StatePanel";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { SelectControl } from "./ui/select";
 
 type ViewingMode = "simple" | "advanced";
 type ClassificationFilter = "all" | ApplicationClassification;
@@ -254,18 +258,16 @@ export function ThreatScanPanel({
         }}>
           {users.map((user) => <option key={user.id} value={user.id}>{profileLabel(user)}</option>)}
         </select>
-        <label htmlFor="scan-strategy">Scan strategy</label>
-        <select id="scan-strategy" disabled={busy} value={strategy} onChange={(event) => setStrategy(event.currentTarget.value as ScanStrategy)}>
-          <option value="quick">Quick · inventory only</option>
-          <option value="smart">Smart · recommended</option>
-          <option value="deep">Deep · bounded extended checks</option>
-        </select>
+        <label htmlFor="scan-strategy" className="scan-strategy-select">
+          <span>Scan strategy</span>
+          <SelectControl id="scan-strategy" label="Scan strategy" disabled={busy} value={strategy} onValueChange={(value) => setStrategy(value as ScanStrategy)} options={[
+            { value: "quick", label: "Quick · inventory only" }, { value: "smart", label: "Smart · recommended" }, { value: "deep", label: "Deep · extended checks" },
+          ]} />
+        </label>
         {loadingProfiles ? <span role="status">Loading profiles…</span> : null}
       </div>
 
-      <p className="inventory-coverage-note">
-        Smart is the recommended default. It screens package-manager data, checks a bounded set of third-party and shell-installed packages, then reads APK details only for selected permission combinations. Deep is still limited by inspection count, elapsed time, APK transfer, and temporary storage budgets. Skipped applications remain uninspected.
-      </p>
+      <p className="inventory-coverage-note">Smart reads one profile inventory, samples up to 12 packages for permissions and special access, then attempts up to 4 APK metadata reads. Two metadata slots rotate through installed applications independently of permission findings; other slots prioritize relevant access combinations. No scan transfers every installed APK.</p>
 
       {error ? <OperationErrorPanel error={error} mode={mode} /> : null}
 
@@ -295,7 +297,7 @@ export function ThreatScanPanel({
             </div>
           </div>
           {visibleFindings.map((item) => <FindingCard key={`${item.packageId}:${item.finding.ruleId}`} item={item} mode={mode} />)}
-          {visibleCount < live.length ? <button className="button-secondary scan-more" type="button" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>Show 50 more findings</button> : null}
+          {visibleCount < live.length ? <Button className="scan-more" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)} size="small" type="button">Show 50 more findings</Button> : null}
         </section>
       ) : null}
 
@@ -310,25 +312,20 @@ export function ThreatScanPanel({
           <div className="inventory-filters scan-filters">
             <label>
               <span>Search package or finding</span>
-              <input value={query} onChange={(event) => { setQuery(event.currentTarget.value); setVisibleCount(PAGE_SIZE); }} type="search" />
+              <Input value={query} onChange={(event) => { setQuery(event.currentTarget.value); setVisibleCount(PAGE_SIZE); }} placeholder="Package ID or finding" type="search" />
             </label>
             <label>
               <span>Classification</span>
-              <select value={filter} onChange={(event) => { setFilter(event.currentTarget.value as ClassificationFilter); setVisibleCount(PAGE_SIZE); }}>
-                <option value="all">All classifications</option>
-                <option value="noConcerningFindings">No concerning findings</option>
-                <option value="reviewSuggested">Review suggested</option>
-                <option value="elevatedConcern">Elevated concern</option>
-                <option value="highConcern">High concern</option>
-                <option value="insufficientEvidence">Insufficient evidence</option>
-              </select>
+              <SelectControl label="Classification" value={filter} onValueChange={(value) => { setFilter(value as ClassificationFilter); setVisibleCount(PAGE_SIZE); }} options={[
+                { value: "all", label: "All classifications" }, { value: "noConcerningFindings", label: "No concerning findings" }, { value: "reviewSuggested", label: "Review suggested" }, { value: "elevatedConcern", label: "Elevated concern" }, { value: "highConcern", label: "High concern" }, { value: "insufficientEvidence", label: "Insufficient evidence" }, { value: "notInspected", label: "Not inspected" },
+              ]} />
             </label>
           </div>
           <p className="inventory-results-heading">Showing {Math.min(filtered.length, visibleCount)} of {filtered.length} matching packages · {report.coverage.uninspectedApplications} applications have no successful detail inspection.</p>
           <div className="scan-application-list">
             {filtered.slice(0, visibleCount).map((application) => <ApplicationResultCard key={application.packageId} application={application} mode={mode} />)}
           </div>
-          {visibleCount < filtered.length ? <button className="button-secondary scan-more" type="button" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>Show 50 more</button> : null}
+          {visibleCount < filtered.length ? <Button className="scan-more" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)} size="small" type="button">Show 50 more</Button> : null}
           {filtered.length === 0 ? <p>No applications match this search and classification.</p> : null}
         </section>
       ) : null}
@@ -356,14 +353,19 @@ function ScanSummary({ report, counts }: { report: ThreatScanReport; counts: Rec
       <div className="scan-stat-grid">
         <ScanStat label="No concerning findings" value={counts.noConcerningFindings} />
         <ScanStat label="Review suggested" value={counts.reviewSuggested} />
-        <ScanStat label="Elevated / high concern" value={counts.elevatedConcern + counts.highConcern} />
+        <ScanStat label="Elevated concern" value={counts.elevatedConcern} />
+        <ScanStat label="High concern" value={counts.highConcern} />
         <ScanStat label="Insufficient evidence" value={counts.insufficientEvidence} />
+        <ScanStat label="Not inspected" value={counts.notInspected} />
       </div>
-      <p className="inventory-coverage-note">
-        Permission inspections: {coverage.permissionInspected} · APK metadata inspections: {coverage.metadataInspected} · Partial applications: {coverage.partialApplications} · Failed sections: {coverage.failedSections} · Skipped sections: {coverage.skippedSections} · Uninspected applications: {coverage.uninspectedApplications}.
-        <br />APK transfer: {formatBytes(coverage.apkTransferBytes)} of {formatBytes(coverage.budget.maxApkTransferBytes)} · Peak staged APK: {formatBytes(coverage.peakStagingBytes)} of {formatBytes(coverage.budget.maxStagingBytes)} · Concurrent operations: {coverage.maxConcurrentOperations} · Time budget: {formatDuration(coverage.budget.maxDurationMilliseconds)}.
+      <p className="scan-lane-summary">
+        APK metadata attempts: {coverage.metadataInspected} total; {coverage.metadataTriageInspected} prioritized from permission/access evidence and {coverage.metadataCoverageSampled} from a rotating inventory sample.
       </p>
-      <p className="inventory-notice">“No concerning findings” means these rules did not match the inspected evidence. It does not establish that an application or device is safe. Incomplete or skipped evidence is shown as insufficient.</p>
+      <p className="inventory-coverage-note">
+        Permission reports: {coverage.permissionInspected} · APK metadata: {coverage.metadataInspected} ({coverage.metadataTriageInspected} prioritized, {coverage.metadataCoverageSampled} rotating sample) · Partial apps: {coverage.partialApplications} · Failed sections: {coverage.failedSections} · Skipped sections: {coverage.skippedSections} · Not inspected: {coverage.uninspectedApplications}.
+        <br />APK transfer: {formatBytes(coverage.apkTransferBytes)} of {formatBytes(coverage.budget.maxApkTransferBytes)} · Peak staged: {formatBytes(coverage.peakStagingBytes)} of {formatBytes(coverage.budget.maxStagingBytes)} · Operations: {coverage.maxConcurrentOperations} · Time limit: {formatDuration(coverage.budget.maxDurationMilliseconds)}.
+      </p>
+      <p className="inventory-notice">“No concerning findings” means the configured rules did not match evidence collected for that package. It does not establish safety. Unscheduled packages are counted separately as not inspected.</p>
     </section>
   );
 }
@@ -413,7 +415,7 @@ function ApplicationResultCard({ application, mode }: { application: Application
     <article className="scan-application-row">
       <div className="scan-application-heading">
         <div><strong>{application.packageId}</strong><span>{applicationKindLabel(application.applicationKind)}</span></div>
-        <span className={`classification-badge classification-badge--${application.classification}`}>{classificationLabel(application.classification)}</span>
+        <Badge className={`classification-badge classification-badge--${application.classification}`} tone={classificationTone(application.classification)}>{classificationLabel(application.classification)}</Badge>
       </div>
       <p className="scan-section-states">APK metadata: {sectionLabel(application.metadataState, application.metadataSkipReason, application.metadataError)} · Permissions: {sectionLabel(application.permissionState, application.permissionSkipReason, application.permissionError)}</p>
       {(metadataDiagnostic || permissionDiagnostic) ? mode === "advanced" ? (
@@ -428,6 +430,7 @@ function ApplicationResultCard({ application, mode }: { application: Application
       {findings.map((finding) => <p className="scan-inline-finding" key={finding.ruleId}><strong>{finding.title}.</strong> {finding.explanation}</p>)}
       {findings.length === 0 && application.classification === "noConcerningFindings" ? <p>No concerning rule matched the evidence collected for this package.</p> : null}
       {findings.length === 0 && application.classification === "insufficientEvidence" ? <p>Available evidence was not enough to assess all configured detection areas.</p> : null}
+      {application.classification === "notInspected" ? <p className="scan-limitation">No permission or APK detail check was scheduled for this package.</p> : null}
       {application.limitations.map((limitation) => <p className="scan-limitation" key={limitation}>{limitation}</p>)}
       {mode === "advanced" ? (
         <details className="scan-evidence-details">
@@ -474,6 +477,7 @@ function classificationCounts(applications: ApplicationScanResult[]): Record<App
     elevatedConcern: 0,
     highConcern: 0,
     insufficientEvidence: 0,
+    notInspected: 0,
   });
 }
 
@@ -495,8 +499,17 @@ function classificationLabel(value: ApplicationClassification): string {
     elevatedConcern: "Elevated concern",
     highConcern: "High concern",
     insufficientEvidence: "Insufficient evidence",
+    notInspected: "Not inspected",
   };
   return labels[value];
+}
+
+function classificationTone(value: ApplicationClassification): "neutral" | "accent" | "positive" | "warning" | "danger" {
+  if (value === "highConcern") return "danger";
+  if (value === "elevatedConcern" || value === "reviewSuggested") return "warning";
+  if (value === "noConcerningFindings") return "positive";
+  if (value === "insufficientEvidence") return "warning";
+  return "neutral";
 }
 
 function concernLabel(value: DetectionFinding["concern"]): string {
@@ -508,7 +521,6 @@ function applicationKindLabel(value: ApplicationScanResult["applicationKind"]): 
 }
 
 function sectionLabel(state: string, reason: string | null, error: string | null): string {
-  if (state === "skipped" && reason === "noTriageIndicator") return "not selected by Smart Scan";
   if (state === "skipped" && reason === "strategyBudget") return "skipped by scan budget";
   if (state === "skipped" && reason === "aggregateTransferBudget") return "aggregate transfer budget reached";
   if (state === "skipped" && reason === "timeBudget") return "time budget reached";

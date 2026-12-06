@@ -463,6 +463,8 @@ struct ScanCoverageDto {
     total_applications: usize,
     permission_inspected: usize,
     metadata_inspected: usize,
+    metadata_triage_inspected: usize,
+    metadata_coverage_sampled: usize,
     partial_applications: usize,
     failed_sections: usize,
     skipped_sections: usize,
@@ -562,6 +564,8 @@ impl From<ScanReport> for ThreatScanReportDto {
                 total_applications: coverage.total_applications,
                 permission_inspected: coverage.permission_inspected,
                 metadata_inspected: coverage.metadata_inspected,
+                metadata_triage_inspected: coverage.metadata_triage_inspected,
+                metadata_coverage_sampled: coverage.metadata_coverage_sampled,
                 partial_applications: coverage.partial_applications,
                 failed_sections: coverage.failed_sections,
                 skipped_sections: coverage.skipped_sections,
@@ -744,7 +748,6 @@ fn scan_section_state_name(state: ScanSectionState) -> &'static str {
 fn scan_skip_reason_name(reason: ScanSkipReason) -> &'static str {
     match reason {
         ScanSkipReason::StrategyBudget => "strategyBudget",
-        ScanSkipReason::NoTriageIndicator => "noTriageIndicator",
         ScanSkipReason::AggregateTransferBudget => "aggregateTransferBudget",
         ScanSkipReason::TimeBudget => "timeBudget",
         ScanSkipReason::Cancelled => "cancelled",
@@ -779,6 +782,7 @@ fn application_classification_name(classification: ApplicationClassification) ->
         ApplicationClassification::ElevatedConcern => "elevatedConcern",
         ApplicationClassification::HighConcern => "highConcern",
         ApplicationClassification::InsufficientEvidence => "insufficientEvidence",
+        ApplicationClassification::NotInspected => "notInspected",
     }
 }
 

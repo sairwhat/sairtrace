@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">SairTrace Detection Lab</string>
+    <string name="scenario_accessibility_description">Inert SairTrace test service. It does not read screen content.</string>
+</resources>

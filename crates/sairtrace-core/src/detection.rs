@@ -21,6 +21,7 @@ pub const RULE_BLANK_LABEL_AND_ICON_ACCESS: &str = "SAIRTRACE-COMB-001/v1";
 pub const RULE_SENSITIVE_CAPABILITY_AND_ACCESS: &str = "SAIRTRACE-COMB-002/v1";
 pub const RULE_MULTIPLE_HIGH_IMPACT_ACCESS: &str = "SAIRTRACE-COMB-003/v1";
 pub const RULE_RECENT_SHELL_INSTALL_WITH_ACCESS: &str = "SAIRTRACE-SRC-001/v1";
+pub const RULE_INCOMPLETE_APPLICATION_IDENTITY: &str = "SAIRTRACE-IDENTITY-001/v1";
 
 const SENSITIVE_PERMISSIONS: &[&str] = &[
     "android.permission.READ_SMS",
@@ -204,6 +205,7 @@ pub enum ApplicationClassification {
     ElevatedConcern,
     HighConcern,
     InsufficientEvidence,
+    NotInspected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,7 +223,6 @@ pub enum ScanSectionState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanSkipReason {
     StrategyBudget,
-    NoTriageIndicator,
     AggregateTransferBudget,
     TimeBudget,
     Cancelled,
@@ -273,6 +274,8 @@ pub struct ScanCoverage {
     pub total_applications: usize,
     pub permission_inspected: usize,
     pub metadata_inspected: usize,
+    pub metadata_triage_inspected: usize,
+    pub metadata_coverage_sampled: usize,
     pub partial_applications: usize,
     pub failed_sections: usize,
     pub skipped_sections: usize,
@@ -730,6 +733,23 @@ pub fn evaluate_rules(evidence: &NormalizedApplicationEvidence) -> Vec<RuleMatch
     let concealment_pair = evidence.confirmed_blank_label && evidence.confirmed_absent_icon;
     let active_powerful_access = !evidence.active_access.is_empty();
 
+    if evidence.confirmed_blank_label || evidence.confirmed_absent_icon {
+        let mut selectors = Vec::new();
+        if evidence.confirmed_blank_label {
+            selectors.push(EvidenceSelector::BlankLabel);
+        }
+        if evidence.confirmed_absent_icon {
+            selectors.push(EvidenceSelector::AbsentIcon);
+        }
+        matches.push(RuleMatch {
+            rule_id: RULE_INCOMPLETE_APPLICATION_IDENTITY,
+            concern: ConcernLevel::ReviewSuggested,
+            title: "Application identity metadata is incomplete",
+            explanation: "APK inspection confirmed a blank application label or a missing/fully transparent app icon. Background and framework packages can legitimately lack a user-facing identity; review this observation in context. It is not evidence of malware by itself.",
+            selectors,
+        });
+    }
+
     if concealment_pair && active_powerful_access {
         matches.push(RuleMatch {
             rule_id: RULE_BLANK_LABEL_AND_ICON_ACCESS,
@@ -902,7 +922,11 @@ pub fn generate_findings(assessments: Vec<ContextualAssessment>) -> Vec<Detectio
         rule_id: assessment.rule_match.rule_id,
         concern: assessment.rule_match.concern,
         evidence_confidence: assessment.evidence_confidence,
-        interpretation: FindingInterpretation::InferredConcern,
+        interpretation: if assessment.rule_match.rule_id == RULE_INCOMPLETE_APPLICATION_IDENTITY {
+            FindingInterpretation::ConfirmedObservation
+        } else {
+            FindingInterpretation::InferredConcern
+        },
         title: assessment.rule_match.title,
         explanation: assessment.rule_match.explanation,
         supporting_evidence: assessment.supporting_evidence,
@@ -939,6 +963,10 @@ pub fn classify_application(
         ApplicationClassification::ElevatedConcern
     } else if !findings.is_empty() {
         ApplicationClassification::ReviewSuggested
+    } else if metadata_state == ScanSectionState::Skipped
+        && permission_state == ScanSectionState::Skipped
+    {
+        ApplicationClassification::NotInspected
     } else if metadata_state == ScanSectionState::Available
         && permission_state == ScanSectionState::Available
     {
@@ -1057,7 +1085,7 @@ pub fn run_scan(
             permission_diagnostic: None,
         })
         .collect();
-    let permission_order = permission_candidates(&collected, strategy);
+    let permission_order = permission_candidates(&collected, strategy, observed_at);
     let permission_total = permission_order
         .len()
         .min(budget.max_permission_inspections);
@@ -1181,29 +1209,22 @@ pub fn run_scan(
         }
     }
 
-    let metadata_order = metadata_candidates(&collected, strategy);
+    let metadata_order = metadata_candidates(&collected, strategy, observed_at);
     let metadata_total = metadata_order.len().min(budget.max_metadata_inspections);
     completed = 0;
+    let mut metadata_triage_count = 0usize;
+    let mut metadata_coverage_sample_count = 0usize;
     if completion == ScanCompletion::Cancelled {
         for app in &mut collected {
             if app.metadata_state == ScanSectionState::Skipped {
                 app.metadata_skip_reason = Some(ScanSkipReason::Cancelled);
             }
         }
-    } else {
-        for app in &mut collected {
-            if app.permissions.is_some() && app.metadata.is_none() {
-                app.metadata_skip_reason = Some(ScanSkipReason::NoTriageIndicator);
-            }
-        }
-        for index in metadata_order.iter().skip(metadata_total) {
-            collected[*index].metadata_skip_reason = Some(ScanSkipReason::StrategyBudget);
-        }
     }
-    for (ordinal, index) in metadata_order
+    for (ordinal, (index, metadata_reason)) in metadata_order
         .iter()
         .take(metadata_total)
-        .copied()
+        .map(|candidate| (candidate.index, candidate.reason))
         .enumerate()
     {
         if completion == ScanCompletion::Cancelled || scan_cancellation.is_cancelled() {
@@ -1222,7 +1243,7 @@ pub fn run_scan(
                 .skip(ordinal)
                 .take(metadata_total.saturating_sub(ordinal))
             {
-                collected[*pending].metadata_skip_reason = Some(skip_reason);
+                collected[pending.index].metadata_skip_reason = Some(skip_reason);
             }
             break;
         }
@@ -1233,7 +1254,7 @@ pub fn run_scan(
                 .skip(ordinal)
                 .take(metadata_total.saturating_sub(ordinal))
             {
-                collected[*pending].metadata_skip_reason = Some(ScanSkipReason::TimeBudget);
+                collected[pending.index].metadata_skip_reason = Some(ScanSkipReason::TimeBudget);
             }
             break;
         }
@@ -1250,13 +1271,17 @@ pub fn run_scan(
                 .skip(ordinal)
                 .take(metadata_total.saturating_sub(ordinal))
             {
-                collected[*pending].metadata_skip_reason =
+                collected[pending.index].metadata_skip_reason =
                     Some(ScanSkipReason::AggregateTransferBudget);
             }
             break;
         }
         let package_id = collected[index].application.package_id.clone();
         collected[index].metadata_skip_reason = None;
+        match metadata_reason {
+            MetadataSelectionReason::Triage => metadata_triage_count += 1,
+            MetadataSelectionReason::CoverageSample => metadata_coverage_sample_count += 1,
+        }
         on_progress(progress_for(
             progress_identity,
             ScanStage::MetadataInspection,
@@ -1336,7 +1361,8 @@ pub fn run_scan(
                         .skip(ordinal + 1)
                         .take(metadata_total.saturating_sub(ordinal + 1))
                     {
-                        collected[*pending].metadata_skip_reason = Some(ScanSkipReason::TimeBudget);
+                        collected[pending.index].metadata_skip_reason =
+                            Some(ScanSkipReason::TimeBudget);
                     }
                     break;
                 }
@@ -1354,7 +1380,7 @@ pub fn run_scan(
                         .skip(ordinal + 1)
                         .take(metadata_total.saturating_sub(ordinal + 1))
                     {
-                        collected[*pending].metadata_skip_reason =
+                        collected[pending.index].metadata_skip_reason =
                             Some(ScanSkipReason::AggregateTransferBudget);
                     }
                     break;
@@ -1437,13 +1463,8 @@ pub fn run_scan(
     let uninspected_applications = collected
         .iter()
         .filter(|item| {
-            !matches!(
-                item.metadata_state,
-                ScanSectionState::Available | ScanSectionState::Partial
-            ) && !matches!(
-                item.permission_state,
-                ScanSectionState::Available | ScanSectionState::Partial
-            )
+            item.metadata_state == ScanSectionState::Skipped
+                && item.permission_state == ScanSectionState::Skipped
         })
         .count();
     if completion == ScanCompletion::Complete
@@ -1477,6 +1498,8 @@ pub fn run_scan(
             total_applications: total,
             permission_inspected: permission_count,
             metadata_inspected: metadata_count,
+            metadata_triage_inspected: metadata_triage_count,
+            metadata_coverage_sampled: metadata_coverage_sample_count,
             partial_applications,
             failed_sections,
             skipped_sections,
@@ -1493,7 +1516,11 @@ pub fn run_scan(
     })
 }
 
-fn permission_candidates(apps: &[ApplicationScanEvidence], strategy: ScanStrategy) -> Vec<usize> {
+fn permission_candidates(
+    apps: &[ApplicationScanEvidence],
+    strategy: ScanStrategy,
+    rotation_seed: u64,
+) -> Vec<usize> {
     let observed_at = unix_milliseconds();
     let mut indices: Vec<_> = apps.iter().enumerate().filter_map(|(index, app)| {
         let shell_installed = matches!(&app.application.installer_package, Observation::Available(value) if value == "com.android.shell");
@@ -1525,10 +1552,40 @@ fn permission_candidates(apps: &[ApplicationScanEvidence], strategy: ScanStrateg
         ))
     }).collect();
     indices.sort_by(|left, right| (left.1, left.2, left.3).cmp(&(right.1, right.2, right.3)));
-    indices.into_iter().map(|item| item.0).collect()
+    let mut rotated = Vec::with_capacity(indices.len());
+    for priority in 0..=3 {
+        let mut group: Vec<_> = indices
+            .iter()
+            .filter(|candidate| candidate.1 == priority)
+            .map(|candidate| candidate.0)
+            .collect();
+        rotate_candidates(&mut group, rotation_seed.wrapping_add(u64::from(priority)));
+        rotated.extend(group);
+    }
+    rotated
 }
 
-fn metadata_candidates(apps: &[ApplicationScanEvidence], strategy: ScanStrategy) -> Vec<usize> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MetadataSelectionReason {
+    Triage,
+    CoverageSample,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MetadataCandidate {
+    index: usize,
+    reason: MetadataSelectionReason,
+}
+
+fn metadata_candidates(
+    apps: &[ApplicationScanEvidence],
+    strategy: ScanStrategy,
+    rotation_seed: u64,
+) -> Vec<MetadataCandidate> {
+    let metadata_budget = strategy.budgets().max_metadata_inspections;
+    if metadata_budget == 0 {
+        return Vec::new();
+    }
     let mut selected: Vec<_> = apps
         .iter()
         .enumerate()
@@ -1551,25 +1608,133 @@ fn metadata_candidates(apps: &[ApplicationScanEvidence], strategy: ScanStrategy)
             candidate.then_some((
                 index,
                 !capability_combo,
+                kind_order(app.application.kind),
                 app.application.package_id.as_str(),
             ))
         })
         .collect();
-    selected.sort_by(|left, right| (left.1, left.2).cmp(&(right.1, right.2)));
-    let mut indices: Vec<usize> = selected.into_iter().map(|item| item.0).collect();
-    if strategy == ScanStrategy::Deep {
-        // Deep adds a small cross-section of inventory for label/icon coverage;
-        // this is still capped and never downloads every installed APK.
-        for (index, app) in apps.iter().enumerate() {
-            if indices.len() >= strategy.budgets().max_metadata_inspections {
+    selected.sort_by(|left, right| (left.1, left.2, left.3).cmp(&(right.1, right.2, right.3)));
+    let mut triage = Vec::new();
+    for lower_priority in [false, true] {
+        for kind in [
+            ApplicationKind::ThirdParty,
+            ApplicationKind::UpdatedSystem,
+            ApplicationKind::System,
+            ApplicationKind::Unknown,
+        ] {
+            let mut group: Vec<_> = selected
+                .iter()
+                .filter(|candidate| {
+                    candidate.1 == lower_priority && apps[candidate.0].application.kind == kind
+                })
+                .map(|candidate| candidate.0)
+                .collect();
+            group.sort_by(|left, right| {
+                apps[*left]
+                    .application
+                    .package_id
+                    .cmp(&apps[*right].application.package_id)
+            });
+            rotate_candidates(
+                &mut group,
+                rotation_seed
+                    .wrapping_add(0x9e37_79b9_7f4a_7c15)
+                    .wrapping_add(u64::from(lower_priority))
+                    .wrapping_add(u64::from(kind_order(kind))),
+            );
+            triage.extend(group);
+        }
+    }
+
+    // Half of the existing metadata quota is reserved for a rotating inventory
+    // sample. That lane is independent of permission observations, so an app
+    // cannot be excluded from label/icon checks merely for lacking a triage
+    // combination. Unused triage capacity flows back to the same sample lane.
+    let sample_quota = match strategy {
+        ScanStrategy::Quick => 0,
+        ScanStrategy::Smart | ScanStrategy::Deep => metadata_budget / 2,
+    };
+    let triage_quota = metadata_budget.saturating_sub(sample_quota);
+    let mut result: Vec<_> = triage
+        .iter()
+        .take(triage_quota)
+        .copied()
+        .map(|index| MetadataCandidate {
+            index,
+            reason: MetadataSelectionReason::Triage,
+        })
+        .collect();
+
+    let mut sample = Vec::with_capacity(apps.len().saturating_sub(result.len()));
+    for kind in [
+        ApplicationKind::ThirdParty,
+        ApplicationKind::UpdatedSystem,
+        ApplicationKind::System,
+        ApplicationKind::Unknown,
+    ] {
+        let mut group: Vec<_> = apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| app.application.kind == kind)
+            .map(|(index, _)| index)
+            .collect();
+        group.sort_by(|left, right| {
+            apps[*left]
+                .application
+                .package_id
+                .cmp(&apps[*right].application.package_id)
+        });
+        rotate_candidates(
+            &mut group,
+            rotation_seed.wrapping_add(0x517c_c1b7_2722_0a95 ^ u64::from(kind_order(kind))),
+        );
+        sample.extend(group);
+    }
+
+    let sample_target = result
+        .len()
+        .saturating_add(sample_quota)
+        .min(metadata_budget);
+    append_sample_candidates(&mut result, &sample, sample_target);
+    if result.len() < metadata_budget {
+        append_sample_candidates(&mut result, &sample, metadata_budget);
+    }
+    if result.len() < metadata_budget {
+        for index in triage {
+            if result.len() >= metadata_budget {
                 break;
             }
-            if app.permissions.is_some() && !indices.contains(&index) {
-                indices.push(index);
+            if !result.iter().any(|candidate| candidate.index == index) {
+                result.push(MetadataCandidate {
+                    index,
+                    reason: MetadataSelectionReason::Triage,
+                });
             }
         }
     }
-    indices
+    result
+}
+
+fn append_sample_candidates(result: &mut Vec<MetadataCandidate>, sample: &[usize], limit: usize) {
+    for index in sample.iter().copied() {
+        if result.len() >= limit {
+            break;
+        }
+        if result.iter().any(|candidate| candidate.index == index) {
+            continue;
+        }
+        result.push(MetadataCandidate {
+            index,
+            reason: MetadataSelectionReason::CoverageSample,
+        });
+    }
+}
+
+fn rotate_candidates(indices: &mut [usize], rotation_seed: u64) {
+    let length = indices.len();
+    if length > 1 {
+        indices.rotate_left((rotation_seed % length as u64) as usize);
+    }
 }
 
 fn kind_order(kind: ApplicationKind) -> u8 {
@@ -1946,7 +2111,8 @@ mod tests {
     }
 
     #[test]
-    fn blank_label_or_missing_icon_alone_is_neutral() {
+    fn confirmed_blank_label_and_confirmed_missing_icon_are_review_observations_not_malware_verdicts()
+     {
         let blank = normalized(
             Some(metadata(
                 ApplicationLabelState::WhitespaceOnly,
@@ -1961,8 +2127,41 @@ mod tests {
             )),
             None,
         );
-        assert!(detect_findings(&blank).is_empty());
-        assert!(detect_findings(&icon).is_empty());
+        for evidence in [&blank, &icon] {
+            let findings = detect_findings(evidence);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].rule_id, RULE_INCOMPLETE_APPLICATION_IDENTITY);
+            assert_eq!(findings[0].concern, ConcernLevel::ReviewSuggested);
+            assert_eq!(
+                findings[0].interpretation,
+                FindingInterpretation::ConfirmedObservation
+            );
+            assert_eq!(
+                classify_application(
+                    &findings,
+                    evidence.metadata_state,
+                    evidence.permission_state,
+                ),
+                ApplicationClassification::ReviewSuggested
+            );
+        }
+    }
+
+    #[test]
+    fn missing_launcher_activity_sensitive_permission_and_background_kind_alone_remain_neutral() {
+        let mut app = base_app();
+        app.launcher_visibility = LauncherVisibility::NotVisible;
+        let evidence = normalize_evidence(
+            &CollectedApplicationEvidence {
+                application: app,
+                metadata: None,
+                metadata_state: ScanSectionState::Skipped,
+                permissions: Some(report(true, false, false, false)),
+                permission_state: ScanSectionState::Available,
+            },
+            1234,
+        );
+        assert!(detect_findings(&evidence).is_empty());
     }
 
     #[test]
@@ -1975,11 +2174,24 @@ mod tests {
             Some(report(false, false, true, false)),
         );
         let findings = detect_findings(&evidence);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].rule_id, RULE_BLANK_LABEL_AND_ICON_ACCESS);
-        assert_eq!(findings[0].concern, ConcernLevel::ReviewSuggested);
+        assert_eq!(findings.len(), 2);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.rule_id == RULE_INCOMPLETE_APPLICATION_IDENTITY)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.rule_id == RULE_BLANK_LABEL_AND_ICON_ACCESS)
+        );
+        let combined = findings
+            .iter()
+            .find(|finding| finding.rule_id == RULE_BLANK_LABEL_AND_ICON_ACCESS)
+            .unwrap();
+        assert_eq!(combined.concern, ConcernLevel::ReviewSuggested);
         assert_eq!(
-            findings[0].interpretation,
+            combined.interpretation,
             FindingInterpretation::InferredConcern
         );
         assert_eq!(detect_findings(&evidence), findings);
@@ -2032,7 +2244,14 @@ mod tests {
             observed: None, limit: None,
         });
         let evidence = normalized(Some(chrome), Some(report(false, false, true, false)));
-        assert!(detect_findings(&evidence).is_empty());
+        assert!(
+            !detect_findings(&evidence)
+                .iter()
+                .any(
+                    |finding| finding.rule_id == RULE_BLANK_LABEL_AND_ICON_ACCESS
+                        || finding.rule_id == RULE_MULTIPLE_HIGH_IMPACT_ACCESS
+                )
+        );
     }
 
     #[test]
@@ -2111,7 +2330,15 @@ mod tests {
             )),
             Some(wrong_owner),
         );
-        assert!(detect_findings(&evidence).is_empty());
+        let findings = detect_findings(&evidence);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.rule_id == RULE_INCOMPLETE_APPLICATION_IDENTITY)
+        );
+        assert!(!findings.iter().any(|finding| finding.rule_id
+            == RULE_BLANK_LABEL_AND_ICON_ACCESS
+            || finding.rule_id == RULE_MULTIPLE_HIGH_IMPACT_ACCESS));
     }
 
     #[test]
@@ -2454,6 +2681,298 @@ mod tests {
     }
 
     #[test]
+    fn smart_metadata_sample_is_independent_of_permissions_and_rotates_stably() {
+        let apps: Vec<_> = (0..40)
+            .map(|index| {
+                let mut application = base_app();
+                application.package_id = format!("org.example.sample{index:02}");
+                ApplicationScanEvidence {
+                    application,
+                    metadata: None,
+                    metadata_state: ScanSectionState::Skipped,
+                    metadata_skip_reason: Some(ScanSkipReason::StrategyBudget),
+                    metadata_error: None,
+                    metadata_diagnostic: None,
+                    permissions: None,
+                    permission_state: ScanSectionState::Skipped,
+                    permission_skip_reason: Some(ScanSkipReason::StrategyBudget),
+                    permission_error: None,
+                    permission_diagnostic: None,
+                }
+            })
+            .collect();
+        let first = metadata_candidates(&apps, ScanStrategy::Smart, 10);
+        let repeated = metadata_candidates(&apps, ScanStrategy::Smart, 10);
+        let next_rotation = metadata_candidates(&apps, ScanStrategy::Smart, 11);
+        assert_eq!(first, repeated);
+        assert_eq!(first.len(), 4);
+        assert!(
+            first
+                .iter()
+                .all(|candidate| candidate.reason == MetadataSelectionReason::CoverageSample)
+        );
+        assert_ne!(
+            first.iter().map(|item| item.index).collect::<Vec<_>>(),
+            next_rotation
+                .iter()
+                .map(|item| item.index)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn smart_metadata_keeps_triage_priority_and_reserves_a_permission_independent_sample() {
+        let apps: Vec<_> = (0..20)
+            .map(|index| {
+                let mut application = base_app();
+                application.package_id = format!("org.example.app{index:02}");
+                let mut permissions = report(true, true, true, false);
+                permissions.package_id = application.package_id.clone();
+                ApplicationScanEvidence {
+                    application,
+                    metadata: None,
+                    metadata_state: ScanSectionState::Skipped,
+                    metadata_skip_reason: Some(ScanSkipReason::StrategyBudget),
+                    metadata_error: None,
+                    metadata_diagnostic: None,
+                    permissions: if index < 8 { Some(permissions) } else { None },
+                    permission_state: if index < 8 {
+                        ScanSectionState::Available
+                    } else {
+                        ScanSectionState::Skipped
+                    },
+                    permission_skip_reason: Some(ScanSkipReason::StrategyBudget),
+                    permission_error: None,
+                    permission_diagnostic: None,
+                }
+            })
+            .collect();
+        let candidates = metadata_candidates(&apps, ScanStrategy::Smart, 23);
+        assert_eq!(candidates.len(), 4);
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|candidate| candidate.reason == MetadataSelectionReason::Triage)
+                .count(),
+            2
+        );
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|candidate| candidate.reason == MetadataSelectionReason::CoverageSample)
+                .count(),
+            2
+        );
+        assert!(candidates.iter().any(|candidate| candidate.index >= 8));
+    }
+
+    #[test]
+    fn smart_metadata_triage_and_sample_both_prioritize_third_party_apps() {
+        let apps: Vec<_> = (0..20)
+            .map(|index| {
+                let mut application = base_app();
+                application.kind = if index < 10 {
+                    ApplicationKind::System
+                } else {
+                    ApplicationKind::ThirdParty
+                };
+                application.package_id = format!("org.example.fixture{index:02}");
+                let mut permissions = report(true, true, true, false);
+                permissions.package_id = application.package_id.clone();
+                ApplicationScanEvidence {
+                    application,
+                    metadata: None,
+                    metadata_state: ScanSectionState::Skipped,
+                    metadata_skip_reason: Some(ScanSkipReason::StrategyBudget),
+                    metadata_error: None,
+                    metadata_diagnostic: None,
+                    permissions: Some(permissions),
+                    permission_state: ScanSectionState::Available,
+                    permission_skip_reason: None,
+                    permission_error: None,
+                    permission_diagnostic: None,
+                }
+            })
+            .collect();
+
+        let candidates = metadata_candidates(&apps, ScanStrategy::Smart, 23);
+        assert_eq!(candidates.len(), 4);
+        assert!(
+            candidates[..2]
+                .iter()
+                .all(|candidate| candidate.reason == MetadataSelectionReason::Triage)
+        );
+        assert!(
+            candidates[2..]
+                .iter()
+                .all(|candidate| candidate.reason == MetadataSelectionReason::CoverageSample)
+        );
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| apps[candidate.index].application.kind
+                    == ApplicationKind::ThirdParty)
+        );
+        let unique: std::collections::HashSet<_> =
+            candidates.iter().map(|candidate| candidate.index).collect();
+        assert_eq!(unique.len(), candidates.len());
+    }
+
+    #[test]
+    fn sanitized_detection_scenarios_match_expected_rules_and_classifications() {
+        let fixtures = include_str!("../tests/fixtures/detection-scenarios.tsv");
+        let mut evaluated = 0;
+        for line in fixtures
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let fields: Vec<_> = line.split('|').collect();
+            assert_eq!(fields.len(), 13, "malformed fixture row: {line}");
+            let [
+                id,
+                kind,
+                label,
+                icon,
+                metadata_state_text,
+                permission_text,
+                sensitive,
+                overlay,
+                accessibility,
+                admin,
+                launcher,
+                expected_rules_text,
+                expected_classification,
+            ] = fields.as_slice()
+            else {
+                unreachable!("fixture column count checked above");
+            };
+
+            let mut application = base_app();
+            application.kind = match *kind {
+                "system" => ApplicationKind::System,
+                "updatedSystem" => ApplicationKind::UpdatedSystem,
+                "thirdParty" => ApplicationKind::ThirdParty,
+                "unknown" => ApplicationKind::Unknown,
+                other => panic!("unknown app kind {other} in {id}"),
+            };
+            application.launcher_visibility = match *launcher {
+                "visible" => LauncherVisibility::Visible,
+                "notVisible" => LauncherVisibility::NotVisible,
+                "unknown" => LauncherVisibility::Unknown,
+                other => panic!("unknown launcher state {other} in {id}"),
+            };
+
+            let label_state = match *label {
+                "available" => ApplicationLabelState::Available,
+                "blank" => ApplicationLabelState::Blank,
+                "whitespaceOnly" => ApplicationLabelState::WhitespaceOnly,
+                "missing" => ApplicationLabelState::Missing,
+                "unknown" => ApplicationLabelState::Unknown,
+                other => panic!("unknown label state {other} in {id}"),
+            };
+            let icon_state = match *icon {
+                "available" => ApplicationIconState::Available,
+                "missing" => ApplicationIconState::Missing,
+                "fullyTransparent" => ApplicationIconState::FullyTransparent,
+                "unavailable" => ApplicationIconState::Unavailable,
+                "unsupported" => ApplicationIconState::Unsupported,
+                "unknown" => ApplicationIconState::Unknown,
+                other => panic!("unknown icon state {other} in {id}"),
+            };
+            let metadata_state = match *metadata_state_text {
+                "available" => ScanSectionState::Available,
+                "partial" => ScanSectionState::Partial,
+                "failed" => ScanSectionState::Failed,
+                "unsupported" => ScanSectionState::Unsupported,
+                "skipped" => ScanSectionState::Skipped,
+                other => panic!("unknown metadata state {other} in {id}"),
+            };
+            let mut metadata =
+                (*metadata_state_text != "skipped").then(|| metadata(label_state, icon_state));
+            if *icon == "unsupported" {
+                metadata.as_mut().unwrap().warnings.push(ApplicationMetadataWarning {
+                    code: crate::application::ApplicationMetadataWarningCode::IconResourceFormatUnsupported,
+                    observed: None,
+                    limit: None,
+                });
+            }
+
+            let permission_state = match *permission_text {
+                "complete" => ScanSectionState::Available,
+                "partial" => ScanSectionState::Partial,
+                "skipped" => ScanSectionState::Skipped,
+                "unsupported" => ScanSectionState::Unsupported,
+                "conflicting" => ScanSectionState::Available,
+                other => panic!("unknown permission state {other} in {id}"),
+            };
+            let mut permissions = (*permission_text != "skipped").then(|| {
+                report(
+                    *sensitive == "1",
+                    *overlay == "1",
+                    *accessibility == "1",
+                    *admin == "1",
+                )
+            });
+            if *permission_text == "partial" {
+                let report = permissions.as_mut().unwrap();
+                report.completeness = PermissionReportCompleteness::Partial;
+                report.permissions = Observation::Unknown;
+            }
+            if *permission_text == "conflicting" {
+                let overlay_observation = permissions
+                    .as_mut()
+                    .unwrap()
+                    .special_access
+                    .iter_mut()
+                    .find(|entry| entry.kind == SpecialAccessKind::Overlay)
+                    .unwrap();
+                overlay_observation.state = Observation::Available(SpecialAccessState::NotEnabled);
+                overlay_observation.app_op = Observation::Available(AppOpsMode::Allowed);
+            }
+
+            let evidence = normalize_evidence(
+                &CollectedApplicationEvidence {
+                    application,
+                    metadata,
+                    metadata_state,
+                    permissions,
+                    permission_state,
+                },
+                1234,
+            );
+            let findings = detect_findings(&evidence);
+            let actual_rules: Vec<_> = findings.iter().map(|finding| finding.rule_id).collect();
+            let expected_rules: Vec<_> = if *expected_rules_text == "-" {
+                Vec::new()
+            } else {
+                expected_rules_text.split(',').collect()
+            };
+            assert_eq!(
+                actual_rules, expected_rules,
+                "unexpected rule results for {id}"
+            );
+            assert_eq!(
+                classify_application(&findings, metadata_state, permission_state),
+                match *expected_classification {
+                    "NoConcerningFindings" => ApplicationClassification::NoConcerningFindings,
+                    "ReviewSuggested" => ApplicationClassification::ReviewSuggested,
+                    "ElevatedConcern" => ApplicationClassification::ElevatedConcern,
+                    "HighConcern" => ApplicationClassification::HighConcern,
+                    "InsufficientEvidence" => ApplicationClassification::InsufficientEvidence,
+                    "NotInspected" => ApplicationClassification::NotInspected,
+                    other => panic!("unknown expected classification {other} in {id}"),
+                },
+                "unexpected classification for {id}"
+            );
+            evaluated += 1;
+        }
+        assert!(
+            evaluated >= 16,
+            "the deterministic fixture table must stay representative"
+        );
+    }
+
+    #[test]
     fn selected_session_mismatch_fails_before_inventory_or_package_reads() {
         let source = FakeScanSource::new(2);
         let error = run_scan(
@@ -2472,7 +2991,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_scan_uses_inventory_only_and_reports_insufficient_coverage() {
+    fn quick_scan_uses_inventory_only_and_distinguishes_uninspected_apps() {
         let source = FakeScanSource::new(3);
         let report = fake_scan(
             &source,
@@ -2489,13 +3008,13 @@ mod tests {
             report
                 .applications
                 .iter()
-                .all(|item| item.classification == ApplicationClassification::InsufficientEvidence)
+                .all(|item| item.classification == ApplicationClassification::NotInspected)
         );
         assert_eq!(report.completion, ScanCompletion::Partial);
     }
 
     #[test]
-    fn smart_scan_is_bounded_and_does_not_download_apks_without_triage_signals() {
+    fn smart_scan_samples_inventory_independently_of_permission_triage_and_stays_bounded() {
         let source = FakeScanSource::new(20);
         let report = fake_scan(
             &source,
@@ -2505,15 +3024,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.coverage.permission_inspected, 12);
-        assert_eq!(report.coverage.metadata_inspected, 0);
-        assert_eq!(report.coverage.apk_transfer_bytes, 0);
-        assert!(source.metadata_limits.lock().unwrap().is_empty());
-        assert_eq!(report.coverage.uninspected_applications, 8);
+        assert_eq!(report.coverage.metadata_inspected, 4);
+        assert_eq!(report.coverage.metadata_triage_inspected, 0);
+        assert_eq!(report.coverage.metadata_coverage_sampled, 4);
+        assert_eq!(report.coverage.apk_transfer_bytes, 400);
+        assert_eq!(source.metadata_limits.lock().unwrap().len(), 4);
+        assert!(report.coverage.uninspected_applications <= 8);
         assert!(
             report
                 .applications
                 .iter()
-                .all(|item| item.classification != ApplicationClassification::NoConcerningFindings)
+                .filter(|item| item.classification == ApplicationClassification::NotInspected)
+                .count()
+                == report.coverage.uninspected_applications
         );
     }
 
@@ -2597,13 +3120,18 @@ mod tests {
         assert_eq!(report.completion, ScanCompletion::Cancelled);
         assert_eq!(report.coverage.permission_inspected, 1);
         assert_eq!(*source.permission_calls.lock().unwrap(), 1);
-        assert!(
+        assert_eq!(
             report
                 .applications
                 .iter()
-                .skip(1)
-                .all(|item| { item.permission_skip_reason == Some(ScanSkipReason::Cancelled) })
+                .filter(|item| item.permission_state == ScanSectionState::Available)
+                .count(),
+            1
         );
+        assert!(report.applications.iter().all(|item| {
+            item.permission_state != ScanSectionState::Skipped
+                || item.permission_skip_reason == Some(ScanSkipReason::Cancelled)
+        }));
         assert!(
             report
                 .applications

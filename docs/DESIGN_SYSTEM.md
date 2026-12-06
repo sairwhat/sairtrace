@@ -1,18 +1,18 @@
 # SairTrace workstation design system
 
-Status: Phase 6A implementation and local checks complete; owner visual acceptance pending. The design is a local desktop interface for read-only Android inspection, not a general-purpose web dashboard.
+Status: Phase 6B redesign implementation and local component checks are complete on `feature/phase-6-threat-detection`; owner visual acceptance remains pending. The native debug build starts, but this host's screenshot and WebView inspection paths could not render page content for review. The design is a local desktop interface for read-only Android inspection, not a general-purpose web dashboard.
 
 ## Product hierarchy
 
 - **Workspace navigation** groups Overview, App inventory, and Threat detection as current workflows. Activity Trace and History remain visibly planned/unavailable.
 - **Device context** stays in the sidebar and top toolbar. It uses the current backend model hint and connection state; full serials are not rendered there.
 - **Primary content** uses a consistent page heading and one main workspace. Overview favors actual inventory/scan summaries and next actions instead of implementation notes.
-- **Threat detection** gives scan strategy and start/cancel controls, then stage, elapsed time, observed transfer, coverage, progressive findings, and expandable evidence.
+- **Threat detection** gives scan strategy and start/cancel controls, then stage, elapsed time, observed transfer, coverage, progressive findings, and expandable evidence. Quick, Smart and Deep budgets remain visible; Smart separates access-triage and rotating package-sample metadata.
 - **Settings** exposes only working preferences and current tool facts: theme, information mode, default scan strategy, ADB version/source when checked, privacy and About.
 
 ## Modes
 
-Simple and Advanced share all device, scan, and detection rules. Simple Mode favors ordinary-language states, next steps, plain findings, and limited technical detail. Advanced Mode adds permission identifiers, AppOps/evidence provenance, rule IDs, confidence/coverage and structured operation diagnostics. Mode never changes the command set, device target, resource budgets, or read-only behavior.
+Simple and Advanced share all device, scan, and detection rules. Simple Mode favors ordinary-language states, next steps, concise findings, package identities, and useful status controls. Advanced Mode adds permission identifiers, AppOps/evidence provenance, rule IDs, confidence/coverage, detailed package metadata, and structured operation diagnostics. Mode never changes the command set, device target, resource budgets, or read-only behavior.
 
 ## Visual tokens and surfaces
 
@@ -26,16 +26,24 @@ Responsive rules preserve the workstation layout at normal desktop window sizes,
 
 Only allowlisted preferences are stored locally: theme (`st.theme`), information mode (`st.mode`), and default scan strategy (`st.scanStrategy`). Invalid or unavailable stored values fall back to safe defaults. Device snapshots, inventory rows, scan reports, and findings are transient and are cleared when the selected session changes. No scan history or diagnostic upload is introduced.
 
-## Component implementation and dependency audit
+## Component implementation and dependency review
 
-The repository uses React, TypeScript, Tailwind CSS 4, and local CSS design tokens. The dependency tree and component directory contain no shadcn/ui package or generated shadcn components, despite the supplied request describing shadcn/ui as an existing part of the stack. Phase 6A therefore uses accessible local React components and native form controls styled with existing project CSS; it adds no UI dependency. This keeps the current bundle and license surface unchanged. If shadcn/ui is wanted later, approve and review its integration separately instead of treating it as already installed.
+The application uses React, TypeScript, and Tailwind CSS 4 with local semantic `--st-*` tokens. Phase 6B adds small local `Button`, `Badge`, `Input`, `SelectControl`, and `Tabs` components in `src/components/ui/`. Select and Tabs use Radix React primitives for keyboard and focus behavior; Button, Badge, and Input keep a small SairTrace-owned API. This follows shadcn/ui's source-composition approach without treating shadcn as a runtime component library or copying its dashboard appearance. The component styles are customized for SairTrace's compact, high-contrast workstation layout.
+
+The new runtime dependencies are `@radix-ui/react-select`, `@radix-ui/react-tabs`, and `lucide-react`; licenses were reviewed as MIT / ISC. Existing `@testing-library` dependencies remain test-only. Lucide replaces per-state ad hoc symbols. A local system-font stack (`Segoe UI Variable`, then `Segoe UI`) avoids remote fetches and an unreviewed bundled font asset.
+
+The inventory uses a semantic table with a bounded 100-row page and a dedicated detail pane. Existing sorting/filtering needs do not justify TanStack Table or Virtual yet; performance is bounded by page size and the inventory itself. Revisit only if measured large inventory rendering becomes a bottleneck. Light, dark, and system themes use shared semantic roles; every workspace surface inherits its theme token rather than fixed white panels. Active selection, focus, warning and finding states are distinct and not expressed by color alone.
 
 ## Verification checklist
 
 - Navigate by keyboard and confirm visible focus and a working skip link.
-- Check Simple and Advanced across device, inventory, scan and settings workflows.
+- Check Simple and Advanced across device, inventory, scan and settings workflows; confirm concise user guidance versus technical evidence.
 - Switch light/dark/system theme and confirm persistence after restart.
 - Resize across desktop and narrow layouts; confirm no clipped controls or horizontal page overflow.
 - Check reduced-motion preferences.
 - Confirm errors expose no serial, raw ADB output, or private app data; copy diagnostics in Advanced Mode.
 - Confirm overview values come only from the current session's actual inventory or scan.
+
+Automated component and theme-preference checks pass. A source-level calculation over the authored text and surface tokens gave a minimum contrast ratio of 4.73:1 in Light and 6.09:1 in Dark. This does not verify every rendered state; the actual native Light/Dark visual checklist remains for owner review because this host produced a black `PrintWindow` capture and no WebView controls through UI Automation.
+
+Automated component and interaction checks can verify semantics and state transitions but do not replace visual contrast/spacing review or owner acceptance in the native WebView. Current native screenshot and live scan acceptance are recorded separately in [TESTING](TESTING.md).

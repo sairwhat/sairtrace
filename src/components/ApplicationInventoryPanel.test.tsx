@@ -275,7 +275,8 @@ describe("application inventory", () => {
     expect(screen.getAllByText("Unknown").length).toBeGreaterThan(0);
     expect(screen.getByText("No launcher activity was returned for this profile. This alone is not a risk finding.")).toBeTruthy();
 
-    await user.selectOptions(screen.getByLabelText("Launcher activity"), "notVisible");
+    await user.click(screen.getByRole("combobox", { name: "Launcher activity" }));
+    await user.click(await screen.findByRole("option", { name: "Not found" }));
     expect(screen.queryByText("com.example.launcher")).toBeNull();
     expect(screen.getByText("1 applications shown from 2 packages in profile 0.")).toBeTruthy();
   });
@@ -344,12 +345,12 @@ describe("application inventory", () => {
     await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
 
-    const list = await screen.findByRole("list", { name: "Installed applications" });
-    expect(list.querySelectorAll("li")).toHaveLength(100);
+    const table = await screen.findByRole("table", { name: "Installed applications for the selected Android profile" });
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(100);
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(list.querySelectorAll("li")).toHaveLength(100);
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(100);
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(list.querySelectorAll("li")).toHaveLength(5);
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(5);
     expect(screen.getByText("Page 3 of 3")).toBeTruthy();
   });
 
@@ -372,7 +373,8 @@ describe("application inventory", () => {
     expect(screen.getByText(/device scope/)).toBeTruthy();
     expect(screen.queryByText("android.permission.ACCESS_FINE_LOCATION")).toBeNull();
 
-    await user.selectOptions(screen.getByLabelText("State"), "denied");
+    await user.click(screen.getByRole("combobox", { name: "State" }));
+    await user.click(await screen.findByRole("option", { name: "Denied or not enabled" }));
     expect(screen.queryByText("Precise location")).toBeNull();
     expect(screen.queryByText("Additional Android permission")).toBeNull();
   });
@@ -526,7 +528,7 @@ describe("application inventory", () => {
       },
       warnings: [],
     });
-    render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
+    render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
     await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.example.localized/ }));

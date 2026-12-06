@@ -18,6 +18,10 @@ import {
 import { cancelDeviceOperation, DeviceApiError, toDeviceApiError } from "../deviceApi";
 import { OperationErrorPanel } from "./OperationErrorPanel";
 import { StatePanel } from "./StatePanel";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { SelectControl } from "./ui/select";
 
 const PAGE_SIZE = 100;
 
@@ -347,10 +351,10 @@ export function ApplicationInventoryPanel({
           <p>Package identifiers and Android package-manager data for the selected profile.</p>
         </div>
         <div className="inventory-actions">
-          {busy ? <button className="button-secondary" onClick={() => void cancel()} type="button">Cancel request</button> : null}
-          <button className="button-secondary" disabled={busy !== null} onClick={() => void loadProfiles()} type="button">
+          {busy ? <Button onClick={() => void cancel()} size="small" variant="ghost" type="button">Cancel request</Button> : null}
+          <Button disabled={busy !== null} onClick={() => void loadProfiles()} size="small" type="button">
             Refresh profiles
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -415,34 +419,25 @@ export function ApplicationInventoryPanel({
           <div className="inventory-filters" aria-label="Application inventory filters">
             <label>
               <span>Search package ID or loaded app name</span>
-              <input onChange={(event) => { setSearch(event.currentTarget.value); setPage(0); }} placeholder="package or app name" type="search" value={search} />
+              <Input onChange={(event) => { setSearch(event.currentTarget.value); setPage(0); }} placeholder="Package ID or loaded name" type="search" value={search} />
             </label>
             <label>
               <span>Application type</span>
-              <select onChange={(event) => { setKindFilter(event.currentTarget.value as KindFilter); setPage(0); }} value={kindFilter}>
-                <option value="all">All types</option>
-                <option value="system">System</option>
-                <option value="updatedSystem">Updated system</option>
-                <option value="thirdParty">Third-party</option>
-                <option value="unknown">Unknown</option>
-              </select>
+              <SelectControl label="Application type" value={kindFilter} onValueChange={(value) => { setKindFilter(value as KindFilter); setPage(0); }} options={[
+                { value: "all", label: "All types" }, { value: "system", label: "System" }, { value: "updatedSystem", label: "Updated system" }, { value: "thirdParty", label: "Third-party" }, { value: "unknown", label: "Unknown" },
+              ]} />
             </label>
             <label>
               <span>Launcher activity</span>
-              <select onChange={(event) => { setLauncherFilter(event.currentTarget.value as LauncherFilter); setPage(0); }} value={launcherFilter}>
-                <option value="all">All states</option>
-                <option value="visible">Found</option>
-                <option value="notVisible">Not found</option>
-                <option value="unknown">Unknown</option>
-                <option value="unsupported">Unsupported</option>
-              </select>
+              <SelectControl label="Launcher activity" value={launcherFilter} onValueChange={(value) => { setLauncherFilter(value as LauncherFilter); setPage(0); }} options={[
+                { value: "all", label: "All states" }, { value: "visible", label: "Found" }, { value: "notVisible", label: "Not found" }, { value: "unknown", label: "Unknown" }, { value: "unsupported", label: "Unsupported" },
+              ]} />
             </label>
             <label>
               <span>Sort</span>
-              <select onChange={(event) => setSortOrder(event.currentTarget.value as typeof sortOrder)} value={sortOrder}>
-                <option value="packageIdAsc">Package ID A to Z</option>
-                <option value="packageIdDesc">Package ID Z to A</option>
-              </select>
+              <SelectControl label="Sort applications" value={sortOrder} onValueChange={(value) => setSortOrder(value as typeof sortOrder)} options={[
+                { value: "packageIdAsc", label: "Package ID A to Z" }, { value: "packageIdDesc", label: "Package ID Z to A" },
+              ]} />
             </label>
           </div>
 
@@ -454,28 +449,32 @@ export function ApplicationInventoryPanel({
           ) : (
             <div className="inventory-layout">
               <div>
-                <ul className="application-list" aria-label="Installed applications">
-                  {pageApplications.map((application) => (
-                    <li key={application.packageId}>
-                      <button
-                        aria-pressed={selectedPackageId === application.packageId}
-                        className={`application-row${selectedPackageId === application.packageId ? " is-selected" : ""}`}
-                        onClick={() => setSelectedPackageId(application.packageId)}
-                        type="button"
-                      >
-                        <span className="application-row-id">
-                          {application.packageId === selectedPackageId && apkMetadata
-                            ? preferredLabel(apkMetadata) || application.packageId
-                            : application.packageId}
-                        </span>
-                        <span className="application-row-meta">
-                          <span>{kindLabel(application.kind)}</span>
-                          <span>{launcherLabel(application.launcherVisibility)}</span>
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <div className="inventory-table-wrap">
+                  <table className="inventory-table">
+                    <caption className="sr-only">Installed applications for the selected Android profile</caption>
+                    <thead><tr><th scope="col">Application</th><th scope="col">Type</th><th scope="col">Launcher</th></tr></thead>
+                    <tbody>
+                      {pageApplications.map((application) => (
+                        <tr key={application.packageId} className={selectedPackageId === application.packageId ? "is-selected" : undefined}>
+                          <th scope="row">
+                            <button
+                              aria-pressed={selectedPackageId === application.packageId}
+                              className="application-row-select"
+                              onClick={() => setSelectedPackageId(application.packageId)}
+                              type="button"
+                            >
+                              {application.packageId === selectedPackageId && apkMetadata
+                                ? preferredLabel(apkMetadata) || application.packageId
+                                : application.packageId}
+                            </button>
+                          </th>
+                          <td><Badge tone={application.kind === "thirdParty" ? "accent" : "neutral"}>{kindLabel(application.kind)}</Badge></td>
+                          <td><Badge tone={application.launcherVisibility === "visible" ? "positive" : "neutral"}>{launcherLabel(application.launcherVisibility)}</Badge></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
                 <div className="inventory-pagination">
                   <button className="button-secondary" disabled={page === 0} onClick={() => setPage((value) => Math.max(0, value - 1))} type="button">Previous</button>
                   <span>Page {page + 1} of {pageCount}</span>
@@ -545,6 +544,9 @@ function ApplicationDetails({
     ["Last updated", observationLabel(application.lastUpdateTime)],
     ["Launcher activity", launcherLabel(application.launcherVisibility)],
   ];
+  const visibleRows = mode === "advanced"
+    ? rows
+    : rows.filter(([rowLabel]) => !["Version code", "UID", "Installer package", "First installed", "Last updated"].includes(rowLabel));
   if (metadata) {
     rows.push(
       ["APK version name", observationLabel(metadata.manifest.versionName)],
@@ -580,7 +582,7 @@ function ApplicationDetails({
         onRead={onReadPermissions}
       />
       <dl className="detail-list">
-        {rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+        {visibleRows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
       {application.launcherVisibility === "notVisible" ? (
         <p className="application-detail-note">No launcher activity was returned for this profile. This alone is not a risk finding.</p>
@@ -612,34 +614,36 @@ function ApkResourceDetails({ metadata, label, mode }: { metadata: ApplicationAp
           ) : null}
         </p>
       ))}
-      {metadata.labels.length > 0 ? (
-        <details>
-          <summary>Localized labels ({metadata.labels.length})</summary>
-          <ul>
-            {metadata.labels.map((entry) => (
-              <li key={entry.locale || "default"}>
-                <span>{entry.locale || "Default"}: </span>
-                {entry.state === "available" && entry.value
-                  ? entry.value
-                  : labelStateLabel(entry.state)}
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : <p>No application label was found. The package identifier remains the display fallback.</p>}
-      <div>
-        <strong>Signing certificates:</strong>
-        {metadata.signingCertificates.state === "available" ? (
-          <ul>
-            {metadata.signingCertificates.value.map((certificate) => (
-              <li key={`${certificate.scheme}:${certificate.sha256Fingerprint}`}>
-                {certificate.scheme} · SHA-256 {certificate.sha256Fingerprint} · {certificate.subject || "Subject unavailable"}
-              </li>
-            ))}
-          </ul>
-        ) : <span> {observationLabel(metadata.signingCertificates)}</span>}
-        <p className="application-detail-note">Certificate fields are descriptive and do not establish signature validity or trust.</p>
-      </div>
+      {mode === "advanced" ? (
+        <>
+          {metadata.labels.length > 0 ? (
+            <details>
+              <summary>Localized labels ({metadata.labels.length})</summary>
+              <ul>
+                {metadata.labels.map((entry) => (
+                  <li key={entry.locale || "default"}>
+                    <span>{entry.locale || "Default"}: </span>
+                    {entry.state === "available" && entry.value ? entry.value : labelStateLabel(entry.state)}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : <p>No application label was found. The package identifier remains the display fallback.</p>}
+          <div>
+            <strong>Signing certificates:</strong>
+            {metadata.signingCertificates.state === "available" ? (
+              <ul>
+                {metadata.signingCertificates.value.map((certificate) => (
+                  <li key={`${certificate.scheme}:${certificate.sha256Fingerprint}`}>
+                    {certificate.scheme} · SHA-256 {certificate.sha256Fingerprint} · {certificate.subject || "Subject unavailable"}
+                  </li>
+                ))}
+              </ul>
+            ) : <span> {observationLabel(metadata.signingCertificates)}</span>}
+            <p className="application-detail-note">Certificate fields are descriptive and do not establish signature validity or trust.</p>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -706,16 +710,16 @@ function PermissionAnalysis({
           <div className="permission-filters">
             <label>
               <span>Search permissions and access</span>
-              <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder={mode === "advanced" ? "permission ID or access type" : "permission or access"} />
+              <Input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder={mode === "advanced" ? "Permission ID or access type" : "Permission or access"} />
             </label>
             <label>
               <span>State</span>
-              <select value={stateFilter} onChange={(event) => setStateFilter(event.currentTarget.value as typeof stateFilter)}>
-                <option value="all">All states</option>
-                <option value="granted">Granted or enabled</option>
-                <option value="denied">Denied or not enabled</option>
-                <option value="unknown">Unknown or unavailable</option>
-              </select>
+              <SelectControl label="State" value={stateFilter} onValueChange={(value) => setStateFilter(value as typeof stateFilter)} options={[
+                { value: "all", label: "All states" },
+                { value: "granted", label: "Granted or enabled" },
+                { value: "denied", label: "Denied or not enabled" },
+                { value: "unknown", label: "Unknown or unavailable" },
+              ]} />
             </label>
           </div>
 

@@ -39,6 +39,8 @@ function report(overrides: Partial<ThreatScanReport> = {}): ThreatScanReport {
       totalApplications: 1,
       permissionInspected: 1,
       metadataInspected: 0,
+      metadataTriageInspected: 0,
+      metadataCoverageSampled: 0,
       partialApplications: 0,
       failedSections: 0,
       skippedSections: 1,
@@ -66,8 +68,8 @@ function report(overrides: Partial<ThreatScanReport> = {}): ThreatScanReport {
 describe("ThreatScanPanel", () => {
   it.each<ScanStrategy>(["quick", "smart", "deep"])("initializes the %s strategy without changing scan safety", async (strategy) => {
     render(<ThreatScanPanel deviceId={7} sessionRevision={2} mode="simple" defaultStrategy={strategy} />);
-    const select = await screen.findByLabelText("Scan strategy") as HTMLSelectElement;
-    expect(select.value).toBe(strategy);
+    const select = await screen.findByRole("combobox", { name: "Scan strategy" });
+    expect(select.textContent?.toLocaleLowerCase()).toContain(strategy);
     expect(screen.getByRole("button", { name: `Start ${capitalize(strategy)} Scan` })).toBeTruthy();
   });
 
