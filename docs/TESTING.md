@@ -508,7 +508,7 @@ Phase 6D visual review of scale levels, Windows DPI combinations, themes, result
 
 ## Phase 6D Android 10 / Huawei compatibility verification (2026-12-06)
 
-This targeted stabilization was authorized on the existing `feature/phase-6-threat-detection` branch after the owner reported an inventory failure and unexpected device deselection on a Huawei JEF-NX9, Android 10/API 29, user 0. All device commands were read-only and pinned to the newly authorized Huawei transport after authorization was re-established. The device serial and transport identifier were excluded from logs and this record. The Samsung Galaxy A71/Android 13 remains the separate reference device; no claims are extended to untested versions or OEMs.
+This targeted stabilization was authorized on the existing `feature/phase-6-threat-detection` branch after the owner reported an inventory failure and unexpected device deselection on a Huawei JEF-NX9, Android 10/API 29, user 0. Implementation commit: `2a43c23`. All device commands were read-only and pinned to the newly authorized Huawei transport after authorization was re-established. The device serial and transport identifier were excluded from logs and this record. The Samsung Galaxy A71/Android 13 remains the separate reference device; no claims are extended to untested versions or OEMs.
 
 ### Reproduction and root cause
 
