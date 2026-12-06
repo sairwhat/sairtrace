@@ -20,7 +20,8 @@ Status: Accepted direction = explicitly agreed high-level choice; Proposed = det
 | [0014](0014-phase-six-threat-detection.md) | Independent deterministic detection and bounded Quick/Smart/Deep scans | Authorized; implementation and local verification complete on feature branch; device/UI verification and owner acceptance pending (2026-12-05) |
 | [0015](0015-phase-six-a-scan-ipc-diagnostics-and-workstation-ux.md) | Command-scoped scan progress, structured diagnostics, and initial workstation UX | Phase 6A implementation recorded; superseded for component dependency and visual direction by ADR 0016; acceptance pending |
 | [0016](0016-phase-six-b-detection-and-workstation-design.md) | Permission-independent metadata sampling, identity evidence, harmless fixtures, and workstation redesign | Authorized; implementation and acceptance pending on the Phase 6 branch (2026-12-06) |
-| [0017](0017-phase-six-c-frontend-presentation.md) | Desktop workspace presentation, source-owned Radix primitives, and isolated synthetic preview | Implemented on the authorized Phase 6C branch; owner visual review pending |
+| [0017](0017-phase-six-c-frontend-presentation.md) | Desktop workspace presentation, source-owned Radix primitives, and isolated synthetic preview | Visual direction accepted as baseline (2026-12-06); Phase 6D refinements and Phase 6 acceptance pending |
 | [0018](0018-phase-six-c-evidence-collection-feasibility.md) | Evidence-collection options and proposed hybrid companion/ADB direction | Proposed for owner review; no architecture replacement authorized |
+| [0019](0019-phase-six-d-apk-preflight-fairness.md) | Read-only APK size preflight and fixed per-candidate scan transfer shares | Implemented under authorized Phase 6D; proposed for owner review; existing scan limits unchanged |
 
 New ADRs should record context, alternatives, decision, consequences, status and approval reference. Do not silently rewrite accepted decisions; supersede when needed.

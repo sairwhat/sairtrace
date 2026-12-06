@@ -1143,6 +1143,115 @@ impl AdbDeviceService {
         Ok(context)
     }
 
+    fn estimate_metadata_transfer_inner(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        locale: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<usize, DeviceError> {
+        let operation_cancellation = cancellation.with_timeout(Duration::from_secs(45));
+        let cancellation = &operation_cancellation;
+        if !valid_package_id(package_id) {
+            return Err(DeviceError::new(DeviceErrorCode::InvalidPackageId));
+        }
+        if !valid_requested_locale(locale) {
+            return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        }
+        let (session, serial, transport_id, executable) =
+            self.selected_inventory_target(cancellation)?;
+        let users =
+            self.read_users_for_target(&executable.path, &serial, &transport_id, cancellation)?;
+        if !users.iter().any(|user| user.id == user_id) {
+            return Err(DeviceError::new(DeviceErrorCode::UserNotAvailable));
+        }
+        let identity = self.cached_package_identity(&session, user_id, package_id)?;
+        let cache_key = MetadataCacheKey {
+            inventory: InventorySnapshotKey {
+                device_id: session.device_id.raw(),
+                revision: session.revision,
+                user_id: user_id.raw(),
+            },
+            package_id: package_id.to_owned(),
+            identity,
+        };
+        if self.cached_metadata(&cache_key)?.is_some() {
+            self.verify_inventory_session(
+                &executable.path,
+                &session,
+                &serial,
+                &transport_id,
+                cancellation,
+            )?;
+            return Ok(0);
+        }
+
+        let paths_operation = AdbOperation::ResolveApkPaths {
+            serial: serial.as_str(),
+            transport_id: transport_id.as_str(),
+            user_id: user_id.raw(),
+            package_id,
+        };
+        let paths_output = self
+            .executor
+            .run(&executable.path, paths_operation, cancellation)?;
+        if !paths_output.success {
+            return Err(
+                DeviceError::new(DeviceErrorCode::ApkNotAccessible).with_output_details(
+                    DeviceOperationKind::ResolveApkPaths,
+                    paths_output.stdout.len(),
+                    paths_operation.max_output_bytes(),
+                    DeviceOutputStream::Stdout,
+                ),
+            );
+        }
+        let paths = parse_apk_paths(&paths_output.stdout).map_err(|error| {
+            error.with_output_details(
+                DeviceOperationKind::ResolveApkPaths,
+                paths_output.stdout.len(),
+                paths_operation.max_output_bytes(),
+                DeviceOutputStream::Stdout,
+            )
+        })?;
+        let selected_paths = metadata_paths_for_locale(&paths, locale);
+        let selected_paths = selected_paths.into_iter().cloned().collect::<Vec<_>>();
+        let size_operation = AdbOperation::EstimateApkSizes {
+            serial: serial.as_str(),
+            transport_id: transport_id.as_str(),
+            paths: &selected_paths,
+        };
+        let sizes_output = self
+            .executor
+            .run(&executable.path, size_operation, cancellation)?;
+        if !sizes_output.success {
+            return Err(
+                DeviceError::new(DeviceErrorCode::ApkNotAccessible).with_output_details(
+                    DeviceOperationKind::EstimateApkSize,
+                    sizes_output.stdout.len(),
+                    size_operation.max_output_bytes(),
+                    DeviceOutputStream::Stdout,
+                ),
+            );
+        }
+        let estimated_bytes =
+            parse_apk_sizes(&sizes_output.stdout, selected_paths.len()).map_err(|error| {
+                error.with_output_details(
+                    DeviceOperationKind::EstimateApkSize,
+                    sizes_output.stdout.len(),
+                    size_operation.max_output_bytes(),
+                    DeviceOutputStream::Stdout,
+                )
+            })?;
+        self.verify_inventory_session(
+            &executable.path,
+            &session,
+            &serial,
+            &transport_id,
+            cancellation,
+        )?;
+        Ok(estimated_bytes)
+    }
+
     fn read_metadata_inner(
         &self,
         user_id: AndroidUserId,
@@ -2520,6 +2629,27 @@ impl ScanDataSource for AdbDeviceService {
         )
     }
 
+    fn estimate_metadata_transfer_bytes(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        locale: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<usize, DeviceError> {
+        let _operation = self.lock_operation()?;
+        let result =
+            self.estimate_metadata_transfer_inner(user_id, package_id, locale, cancellation);
+        if result.as_ref().is_err_and(|error| {
+            matches!(
+                error.code,
+                DeviceErrorCode::SelectionExpired | DeviceErrorCode::DeviceNotReady
+            )
+        }) {
+            self.invalidate_selection();
+        }
+        result
+    }
+
     fn read_metadata_with_budget(
         &self,
         user_id: AndroidUserId,
@@ -2625,6 +2755,36 @@ fn parse_apk_paths(bytes: &[u8]) -> Result<Vec<String>, DeviceError> {
         }
     }
     Ok(paths)
+}
+
+fn parse_apk_sizes(bytes: &[u8], expected_paths: usize) -> Result<usize, DeviceError> {
+    if expected_paths == 0 || expected_paths > 2 {
+        return Err(DeviceError::new(DeviceErrorCode::Internal));
+    }
+    let output = std::str::from_utf8(bytes)
+        .map_err(|_| DeviceError::new(DeviceErrorCode::MalformedResponse))?;
+    let lines = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    if lines.len() != expected_paths {
+        return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+    }
+    lines.into_iter().try_fold(0usize, |total, line| {
+        if line.is_empty() || !line.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        }
+        let size = line
+            .parse::<usize>()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::MalformedResponse))?;
+        if size == 0 {
+            return Err(DeviceError::new(DeviceErrorCode::MalformedResponse));
+        }
+        total
+            .checked_add(size)
+            .ok_or_else(|| DeviceError::new(DeviceErrorCode::ApkLimitExceeded))
+    })
 }
 
 fn split_names_from_paths(paths: &[String]) -> Vec<String> {
@@ -3062,7 +3222,7 @@ fn take_metadata(
 mod apk_path_tests {
     use super::{
         MAX_APK_TRANSFER_BYTES, map_apk_transfer_limit, metadata_paths_for_locale,
-        next_apk_transfer_total, parse_apk_paths, remaining_apk_transfer_limit,
+        next_apk_transfer_total, parse_apk_paths, parse_apk_sizes, remaining_apk_transfer_limit,
         split_names_from_paths, valid_remote_apk_path,
     };
     use sairtrace_core::device::{
@@ -3103,6 +3263,35 @@ mod apk_path_tests {
         assert!(!valid_remote_apk_path(
             "/data/app/~~safe/com.example.app/base.apk;id"
         ));
+    }
+
+    #[test]
+    fn apk_size_preflight_accepts_exact_bounded_numeric_responses_only() {
+        assert_eq!(parse_apk_sizes(b"230592792\r\n", 1).unwrap(), 230_592_792);
+        assert_eq!(parse_apk_sizes(b"120\n34\n", 2).unwrap(), 154);
+        for (malformed, expected_paths) in [
+            (&b""[..], 1),
+            (&b"120\n"[..], 2),
+            (&b"120\n34\n"[..], 1),
+            (&b"120\n34\n56\n"[..], 1),
+            (&b"-1\n"[..], 1),
+            (&b"0\n"[..], 1),
+            (&b"120 /data/app/base.apk\n"[..], 1),
+            (&[0xff, 0xfe][..], 1),
+        ] {
+            assert_eq!(
+                parse_apk_sizes(malformed, expected_paths)
+                    .expect_err("unexpected stat output is rejected")
+                    .code,
+                DeviceErrorCode::MalformedResponse
+            );
+        }
+        assert_eq!(
+            parse_apk_sizes(b"1\n", 0)
+                .expect_err("no APK paths is not a valid estimate")
+                .code,
+            DeviceErrorCode::Internal
+        );
     }
 
     #[test]

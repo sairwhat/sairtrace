@@ -31,6 +31,8 @@ Priority: M = initial core release must satisfy; S = planned improvement; L = la
 | NET-01 | L | Optional reputation lookups with explicit consent, disclosed destination and minimal payload; offline remains usable. |
 | REL-01 | M | Installable Windows build with documented prerequisites, tested onboarding and legal tool distribution path. |
 | REL-02 | S | Signed update artifacts and user-controlled updates; no silent installation. |
+| UX-06 | S | Persist a validated 100/110/125/150% interface-size preference; scale layout and hit targets without a global transform, and retain usable responsive layouts with Windows display scaling. Scan result views separately report inventory and detail coverage, prioritize higher-concern results, expose budget deferrals, preserve uninspected rows, and offer targeted inventory inspection. |
+| DET-03 | S | Estimate only the selected base APK and matching locale split for scheduled scan metadata candidates before transfer; divide the existing aggregate allowance into fixed per-candidate shares; report candidates deferred before transfer; preserve all existing stream caps, staging, cancellation, and session checks. Estimates are advisory and do not establish absence. |
 
 Phase 3 implements the package/version/user/system/enabled/installer/timestamp and launcher-visibility subset of INV-01 through INV-03. Package labels/icons, permissions, findings and threat scoring are not collected in Phase 3; their absence is not reported as a negative finding. Inventory results cover what Android's package manager exposes for the selected profile through ADB and disclose visibility limitations.
 

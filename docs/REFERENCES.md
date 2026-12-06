@@ -1,5 +1,15 @@
 # Technical references
 
+## Phase 6D review (2026-12-06)
+
+- [Android Gradle Plugin 9.5.0 requirements](https://developer.android.com/build/releases/agp-9-5-0-release-notes) - API 37 maximum, Gradle 9.6.0 and JDK 17 minimum/default, Build-Tools 36.0.0.
+- [Android package visibility](https://developer.android.com/training/package-visibility) and [visibility declarations](https://developer.android.com/training/package-visibility/declaring) - Android 11+ query filtering and narrow visibility declarations.
+- [Google Play `QUERY_ALL_PACKAGES` policy](https://support.google.com/googleplay/android-developer/answer/10158779?hl=en) - restricted broad installed-app visibility review; eligibility is not approval.
+- [Gradle 9.9.3 Java compatibility](https://docs.gradle.org/9.9.3/userguide/compatibility.html) - supported Gradle runtime JDK versions, including JDK 25.
+- [Gradle release checksums](https://gradle.org/release-checksums/) - official distribution and wrapper-JAR SHA-256 values.
+- [CSS Viewport `zoom` specification](https://drafts.csswg.org/css-viewport/#zoom-property) - distinction between layout-aware zoom and transform scaling.
+- [Microsoft `GetDpiForWindow`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow) - DPI reported for a native window according to its DPI-awareness context.
+
 ## Phase 6C evidence-collection study (reviewed 2026-12-06)
 
 - [Android package visibility](https://developer.android.com/training/package-visibility) and [declaring package visibility](https://developer.android.com/training/package-visibility/declaring) - Android 11+ filtering, narrow queries and broad `QUERY_ALL_PACKAGES` declarations.

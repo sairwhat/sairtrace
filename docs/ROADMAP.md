@@ -117,6 +117,16 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 - Owner acceptance (date and scope): Pending. This subphase authorization does not approve Phase 6, authorize merging, or authorize Phase 7.
 
 
+## Phase 6D readability, fairness, feasibility and fixtures
+
+- Phase / branch / commit: 6D refinement of the Phase 6 branch / `feature/phase-6-threat-detection` / UI, ADB/core fairness and fixture preparation are committed separately after local verification.
+- Authorization (2026-12-06): Owner authorized readability improvements within the accepted Phase 6C design baseline, scan progress/results/coverage usability, root-cause investigation and mitigation for one-APK aggregate exhaustion, four-option evidence architecture feasibility, fixture project preparation/build where prerequisites permit, read-only Galaxy A71 service verification, documentation and branch commits/push. Owner explicitly withheld Phase 6 acceptance/merge, Phase 7, architecture replacement/companion implementation, fixture APK installation and device permission/access changes.
+- Implementation status: A local interface-scale preference, scan coverage hierarchy and targeted package inspection were added. A fixed `stat` preflight and equal per-candidate share of the existing APK transfer allowance prevent one selected candidate from using another candidate's reservation; no transfer limits or detection rules were changed. The feasibility report now includes the measured 6D scan and refreshed A/B/C/D recommendation. A checksum-pinned Windows Gradle Wrapper and detailed fixture expectations/cleanup were prepared; APK variants could not be built because Android Platform 36 is absent and the cached Gradle distribution fails native-service initialization.
+- Checks and evidence: See the Phase 6D section in [TESTING](TESTING.md). The designated Galaxy A71 was revalidated before and after a read-only direct-service Smart scan. No fixture APK was built or installed. Native startup is separate from owner-operated visual/UI scan acceptance.
+- Limitations / unresolved decisions: Only one Android 13/API 33 device/profile was exercised. Fair shares can leave aggregate capacity unused and defer large APK sets. Other OEM `stat` formats, broader DPI/scale combinations and companion coverage remain untested. Fixture APK-level observations need a successfully built isolated-emulator run. Detection accuracy is unvalidated.
+- Owner baseline feedback (2026-12-06): The Phase 6C visual direction is accepted as the new design baseline. This does not accept the Phase 6D implementation or Phase 6 detection engine.
+- Owner acceptance (date and scope): Pending for Phase 6D and Phase 6; no merge or Phase 7 authorization.
+
 ## Phase record template
 
 - Phase / branch / commit:

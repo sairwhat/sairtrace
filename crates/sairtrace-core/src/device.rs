@@ -219,6 +219,7 @@ pub enum DeviceOperationKind {
     DumpPackages,
     QueryLaunchers,
     ResolveApkPaths,
+    EstimateApkSize,
     ReadApk,
     DumpApplicationPermissions,
     ReadApplicationAppOps,

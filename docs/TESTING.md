@@ -460,3 +460,48 @@ The architecture comparison and recommendation are in [PHASE-6C-EVIDENCE-ARCHITE
 The benign Android fixture project remains source-only and was neither built nor installed. This host still lacks the Android platform SDK and compatible Gradle executable. The updated fixture README records JDK 17+, Gradle 9.6+, Android Platform 36, Build-Tools 36.0.0, and the nine generated `assemble*Debug` tasks. APK-level verification remains pending an isolated emulator or dedicated test device; the Galaxy A71 was not used for fixture installation.
 
 Owner visual review remains pending. The hybrid companion direction is proposed only. No companion, companion protocol, selective APK range collector, architecture replacement, or Phase 7 implementation is authorized by this work.
+
+## Phase 6D readability, scan fairness, architecture review, and fixture preparation (2026-12-06)
+
+Phase 6D was authorized on the existing `feature/phase-6-threat-detection` branch. The owner accepted the Phase 6C visual direction as the baseline, but has not accepted Phase 6D or Phase 6. This verification adds adjustable interface scale and scan-result/coverage presentation, performs a bounded read-only size preflight for selected APK metadata candidates, records the architecture feasibility review, and prepares the benign fixture project. It does not merge Phase 6 or authorize Phase 7. No GitHub Actions run, dependency reinstall, release build, installer, fixture installation, or device mutation was performed.
+
+### Local checks and native startup
+
+| Command / check | Result |
+| --- | --- |
+| `pnpm.cmd check` | Passed: ESLint, TypeScript, 52 frontend tests across 9 files, and Vite production build (2,293 modules; CSS 67.32 kB, JavaScript 425.50 kB / 131.25 kB gzip). This includes scale preference persistence, scan coverage/result presentation, navigation to a selected package, and targeted inventory selection. |
+| `cargo fmt --all -- --check` | Passed. |
+| `$env:CARGO_BUILD_JOBS='1'; $env:CARGO_PROFILE_TEST_DEBUG='0'; cargo test --workspace --locked --offline --jobs 1 -- --test-threads=1` | Passed on final Rust sources: 128 tests (73 ADB, 20 APK, 31 core, 4 Tauri), zero failures; doc tests passed. Includes bounded and session-pinned size preflight, malformed size output, oversized candidate deferral, scan budget fairness and existing cancellation/session/resource-limit tests. |
+| `$env:CARGO_BUILD_JOBS='1'; $env:CARGO_PROFILE_TEST_DEBUG='0'; $env:CARGO_PROFILE_DEV_DEBUG='0'; cargo clippy --workspace --all-targets --locked --offline --jobs 1 -- -D warnings` | Passed with warnings denied. |
+| `pnpm.cmd tauri build --debug --no-bundle` | Passed incrementally with one Cargo build job and debug symbols disabled for dev/test. SHA-256 of `target/debug/sairtrace-tauri.exe`: `A6A5CA2C677F84F1E9FDF3314B2FE98FF7805391EDD7A728A0016D94F64CA2BA`. No release profile or installer was built. |
+| Native process startup | The rebuilt executable launched visibly and remained responsive (`SairTrace`, PID 2428 at observation). The process is still running. The host did not expose WebView2 page controls or reliable rendered-page screenshots; native startup does not verify the UI-started scan or visual behavior. |
+
+### Read-only Galaxy A71 Smart Scan observation
+
+The run used the authorized Galaxy A71 on Android 13/API 33, primary profile 0. The service checked the selected model/session and revalidated the transport session after scanning. Device serial, ephemeral transport ID, package sample, APK content and raw device output were not retained. This was a direct Rust core/ADB service invocation; it was not started or visually checked through native UI controls.
+
+| Measurement | Observed result |
+| --- | ---: |
+| Inventory applications | 475 |
+| Permission inspections | 12 |
+| APK size estimates | 4 |
+| Candidates deferred before APK transfer | 3 |
+| APK bytes transferred | 17,866,694 B |
+| Peak staged APK bytes | 17,866,694 B (staging, not process memory) |
+| Duration | 12,090 ms |
+| Failed sections | 0 |
+| Skipped detail sections | 937 |
+| Applications with neither permission nor metadata detail inspected | 462 |
+| Findings | 0 |
+
+The run completed with partial coverage; zero findings is not a safety conclusion. No peak process-memory measurement was collected. A previous direct-service sample transferred 173,745,729 bytes in 24,171 ms across four metadata inspections, but rotating candidates and cache state differed, so those observations are not a controlled before/after performance comparison. The owner-reported prior Smart Scan that exhausted 256 MiB in one APK attempt was the motivating report, not a reproduced native UI failure in this subphase.
+
+The preflight uses `stat -c %s` on selected base and, where needed, one locale split, with a 4 KiB output bound, five-second timeout, strict positive-decimal parsing, profile/session binding and cancellation. The existing transfer, per-APK, staging, time and aggregate budgets were not raised. Four metadata candidates were assigned fixed equal shares; three larger candidates were deferred before archive reads. Estimate/transfer TOCTOU remains bounded by the existing streaming limits. This Android 13 observation does not establish support for other OEM `stat` variants.
+
+### Architecture feasibility and fixtures
+
+The updated feasibility study compares optimized ADB, selective resource access, an optional Android companion, and a hybrid with ADB fallback. The hybrid is a proposal, not an approved architecture decision. No companion, helper protocol, new device permission, selective remote reader or architecture replacement was implemented. ADB remains authoritative. The current estimate operation adds up to four/twelve small ADB control processes for Smart/Deep and does not reuse those reservations after a cache hit or deferral; the resulting unused transfer allowance is an explicit fairness trade-off. Batch estimates and profile/session read reuse remain open optimization work.
+
+The benign fixture project now includes a Windows Gradle Wrapper pinned to Gradle 9.9.3 and its published distribution checksum. Its wrapper JAR checksum was verified against the publisher's checksum. The host has JDK 25.0.5 and Build-Tools 36.0.0/AAPT2, but lacks Android Platform 36. The cached Gradle 9.9.3 executable failed before project configuration with `Could not initialize native services` / `Failed to load native library 'native-platform.dll' for Windows 11 amd64`. The wrapper was not run, no SDK component or license was installed/accepted, and no fixture APK was built or installed. Fixture APK validation remains pending both Platform 36 and a working Gradle native-service runtime, followed by an isolated emulator or separately authorized test device.
+
+Phase 6D visual review of scale levels, Windows DPI combinations, themes, result expansion, targeted package routing and native UI-started scan remains with the owner. Phase 6D and Phase 6 acceptance remain pending; the branch is unmerged and Phase 7 is unauthorized.

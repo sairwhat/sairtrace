@@ -463,6 +463,8 @@ struct ScanCoverageDto {
     total_applications: usize,
     permission_inspected: usize,
     metadata_inspected: usize,
+    metadata_size_estimates: usize,
+    metadata_deferred_for_transfer_budget: usize,
     metadata_triage_inspected: usize,
     metadata_coverage_sampled: usize,
     partial_applications: usize,
@@ -564,6 +566,9 @@ impl From<ScanReport> for ThreatScanReportDto {
                 total_applications: coverage.total_applications,
                 permission_inspected: coverage.permission_inspected,
                 metadata_inspected: coverage.metadata_inspected,
+                metadata_size_estimates: coverage.metadata_size_estimates,
+                metadata_deferred_for_transfer_budget: coverage
+                    .metadata_deferred_for_transfer_budget,
                 metadata_triage_inspected: coverage.metadata_triage_inspected,
                 metadata_coverage_sampled: coverage.metadata_coverage_sampled,
                 partial_applications: coverage.partial_applications,
@@ -749,6 +754,7 @@ fn scan_skip_reason_name(reason: ScanSkipReason) -> &'static str {
     match reason {
         ScanSkipReason::StrategyBudget => "strategyBudget",
         ScanSkipReason::AggregateTransferBudget => "aggregateTransferBudget",
+        ScanSkipReason::PerApplicationTransferBudget => "perApplicationTransferBudget",
         ScanSkipReason::TimeBudget => "timeBudget",
         ScanSkipReason::Cancelled => "cancelled",
     }
@@ -1006,6 +1012,7 @@ fn operation_label(operation: DeviceOperationKind) -> &'static str {
         DeviceOperationKind::DumpPackages => "dumpPackages",
         DeviceOperationKind::QueryLaunchers => "queryLaunchers",
         DeviceOperationKind::ResolveApkPaths => "resolveApkPaths",
+        DeviceOperationKind::EstimateApkSize => "estimateApkSize",
         DeviceOperationKind::ReadApk => "readApk",
         DeviceOperationKind::DumpApplicationPermissions => "dumpApplicationPermissions",
         DeviceOperationKind::ReadApplicationAppOps => "readApplicationAppOps",

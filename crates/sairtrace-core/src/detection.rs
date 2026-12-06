@@ -224,6 +224,7 @@ pub enum ScanSectionState {
 pub enum ScanSkipReason {
     StrategyBudget,
     AggregateTransferBudget,
+    PerApplicationTransferBudget,
     TimeBudget,
     Cancelled,
 }
@@ -274,6 +275,8 @@ pub struct ScanCoverage {
     pub total_applications: usize,
     pub permission_inspected: usize,
     pub metadata_inspected: usize,
+    pub metadata_size_estimates: usize,
+    pub metadata_deferred_for_transfer_budget: usize,
     pub metadata_triage_inspected: usize,
     pub metadata_coverage_sampled: usize,
     pub partial_applications: usize,
@@ -369,6 +372,16 @@ pub trait ScanDataSource: Send + Sync {
         package_id: &str,
         cancellation: &CancellationToken,
     ) -> Result<ApplicationPermissionReport, DeviceError>;
+
+    /// Returns an upper bound on the APK bytes needed for this locale, without
+    /// transferring archive contents. A zero value means a valid metadata cache hit.
+    fn estimate_metadata_transfer_bytes(
+        &self,
+        user_id: AndroidUserId,
+        package_id: &str,
+        locale: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<usize, DeviceError>;
 
     fn read_metadata_with_budget(
         &self,
@@ -1091,6 +1104,8 @@ pub fn run_scan(
         .min(budget.max_permission_inspections);
     let mut permission_count = 0usize;
     let mut metadata_count = 0usize;
+    let mut metadata_size_estimates = 0usize;
+    let mut metadata_deferred_for_transfer_budget = 0usize;
     let mut transfer_bytes = 0usize;
     let mut peak_staging_bytes = 0usize;
     let mut completion = ScanCompletion::Complete;
@@ -1259,11 +1274,150 @@ pub fn run_scan(
             break;
         }
         let remaining = budget.max_apk_transfer_bytes.saturating_sub(transfer_bytes);
+        if remaining <= 1 {
+            completion = ScanCompletion::Partial;
+            for pending in metadata_order
+                .iter()
+                .skip(ordinal)
+                .take(metadata_total.saturating_sub(ordinal))
+            {
+                collected[pending.index].metadata_skip_reason =
+                    Some(ScanSkipReason::AggregateTransferBudget);
+            }
+            break;
+        }
+        let fair_share_limit = budget
+            .max_apk_transfer_bytes
+            .checked_div(metadata_total.max(1))
+            .unwrap_or_default();
+        let package_id = collected[index].application.package_id.clone();
+        collected[index].metadata_skip_reason = None;
+        metadata_size_estimates += 1;
+        let estimate = source.estimate_metadata_transfer_bytes(
+            user_id,
+            &package_id,
+            "en-US",
+            &scan_cancellation,
+        );
+        let estimated_bytes = match estimate {
+            Ok(estimated_bytes) if estimated_bytes > fair_share_limit => {
+                let error = DeviceError::new(DeviceErrorCode::ApkLimitExceeded)
+                    .with_output_details(
+                        crate::device::DeviceOperationKind::EstimateApkSize,
+                        estimated_bytes,
+                        fair_share_limit,
+                        crate::device::DeviceOutputStream::Stdout,
+                    );
+                collected[index].metadata_state = ScanSectionState::Skipped;
+                collected[index].metadata_skip_reason =
+                    Some(ScanSkipReason::PerApplicationTransferBudget);
+                collected[index].metadata_error = Some(error.code);
+                collected[index].metadata_diagnostic =
+                    Some(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
+                metadata_deferred_for_transfer_budget += 1;
+                completion = ScanCompletion::Partial;
+                completed += 1;
+                let current = build_application_result(&collected[index]);
+                on_progress(ScanProgress {
+                    device_id,
+                    session_revision,
+                    user_id,
+                    strategy,
+                    stage: ScanStage::MetadataInspection,
+                    completed,
+                    total: metadata_total,
+                    current_package_id: Some(package_id.clone()),
+                    newly_observed_findings: current
+                        .findings
+                        .into_iter()
+                        .map(|item| (package_id.clone(), item))
+                        .collect(),
+                    apk_transfer_bytes: transfer_bytes,
+                });
+                continue;
+            }
+            Ok(estimated_bytes) => estimated_bytes,
+            Err(error) if is_stale_error(error.code) => {
+                return Err(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
+            }
+            Err(error) if error.code == DeviceErrorCode::Cancelled => {
+                collected[index].metadata_state = ScanSectionState::Cancelled;
+                collected[index].metadata_error = Some(error.code);
+                collected[index].metadata_diagnostic =
+                    Some(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
+                completion = if scan_cancellation.is_timed_out() {
+                    ScanCompletion::Partial
+                } else {
+                    ScanCompletion::Cancelled
+                };
+                break;
+            }
+            Err(error) => {
+                collected[index].metadata_state = ScanSectionState::Failed;
+                collected[index].metadata_error = Some(error.code);
+                collected[index].metadata_diagnostic =
+                    Some(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
+                completion = ScanCompletion::Partial;
+                completed += 1;
+                let current = build_application_result(&collected[index]);
+                on_progress(ScanProgress {
+                    device_id,
+                    session_revision,
+                    user_id,
+                    strategy,
+                    stage: ScanStage::MetadataInspection,
+                    completed,
+                    total: metadata_total,
+                    current_package_id: Some(package_id.clone()),
+                    newly_observed_findings: current
+                        .findings
+                        .into_iter()
+                        .map(|item| (package_id.clone(), item))
+                        .collect(),
+                    apk_transfer_bytes: transfer_bytes,
+                });
+                continue;
+            }
+        };
         // Streaming readers consume one sentinel byte to distinguish an
         // exact-limit response from a truncated one. Reserve that byte inside
         // the aggregate allowance instead of letting each failed request
         // exceed the scan budget by one.
-        let request_transfer_limit = remaining.saturating_sub(1);
+        let request_transfer_limit = remaining.min(fair_share_limit).saturating_sub(1);
+        if estimated_bytes > request_transfer_limit {
+            let error = DeviceError::new(DeviceErrorCode::ApkLimitExceeded).with_output_details(
+                crate::device::DeviceOperationKind::EstimateApkSize,
+                estimated_bytes,
+                request_transfer_limit,
+                crate::device::DeviceOutputStream::Stdout,
+            );
+            collected[index].metadata_state = ScanSectionState::Skipped;
+            collected[index].metadata_skip_reason = Some(ScanSkipReason::AggregateTransferBudget);
+            collected[index].metadata_error = Some(error.code);
+            collected[index].metadata_diagnostic =
+                Some(error.with_stage(DeviceOperationStage::ScanMetadataInspection));
+            metadata_deferred_for_transfer_budget += 1;
+            completion = ScanCompletion::Partial;
+            completed += 1;
+            let current = build_application_result(&collected[index]);
+            on_progress(ScanProgress {
+                device_id,
+                session_revision,
+                user_id,
+                strategy,
+                stage: ScanStage::MetadataInspection,
+                completed,
+                total: metadata_total,
+                current_package_id: Some(package_id.clone()),
+                newly_observed_findings: current
+                    .findings
+                    .into_iter()
+                    .map(|item| (package_id.clone(), item))
+                    .collect(),
+                apk_transfer_bytes: transfer_bytes,
+            });
+            continue;
+        }
         if request_transfer_limit == 0 {
             completion = ScanCompletion::Partial;
             for pending in metadata_order
@@ -1276,8 +1430,6 @@ pub fn run_scan(
             }
             break;
         }
-        let package_id = collected[index].application.package_id.clone();
-        collected[index].metadata_skip_reason = None;
         match metadata_reason {
             MetadataSelectionReason::Triage => metadata_triage_count += 1,
             MetadataSelectionReason::CoverageSample => metadata_coverage_sample_count += 1,
@@ -1498,6 +1650,8 @@ pub fn run_scan(
             total_applications: total,
             permission_inspected: permission_count,
             metadata_inspected: metadata_count,
+            metadata_size_estimates,
+            metadata_deferred_for_transfer_budget,
             metadata_triage_inspected: metadata_triage_count,
             metadata_coverage_sampled: metadata_coverage_sample_count,
             partial_applications,
@@ -1940,9 +2094,12 @@ mod tests {
             PermissionRequestState, SpecialAccessObservation,
         },
     };
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
+    use std::{
+        collections::HashMap,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, AtomicUsize, Ordering, Ordering as AtomicOrdering},
+        },
     };
 
     fn base_app() -> InstalledApplication {
@@ -2502,6 +2659,8 @@ mod tests {
         inventory_reads: Mutex<usize>,
         permission_calls: Mutex<usize>,
         metadata_limits: Mutex<Vec<usize>>,
+        estimated_sizes: Mutex<HashMap<String, usize>>,
+        estimate_calls: AtomicUsize,
         stale_on_validation: AtomicBool,
         cancel_after_first_permission: AtomicBool,
         metadata_limit_error: AtomicBool,
@@ -2532,6 +2691,8 @@ mod tests {
                 inventory_reads: Mutex::new(0),
                 permission_calls: Mutex::new(0),
                 metadata_limits: Mutex::new(Vec::new()),
+                estimated_sizes: Mutex::new(HashMap::new()),
+                estimate_calls: AtomicUsize::new(0),
                 stale_on_validation: AtomicBool::new(false),
                 cancel_after_first_permission: AtomicBool::new(false),
                 metadata_limit_error: AtomicBool::new(false),
@@ -2591,6 +2752,23 @@ mod tests {
             Ok(result)
         }
 
+        fn estimate_metadata_transfer_bytes(
+            &self,
+            _user_id: AndroidUserId,
+            package_id: &str,
+            _locale: &str,
+            _cancellation: &CancellationToken,
+        ) -> Result<usize, DeviceError> {
+            self.estimate_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            Ok(self
+                .estimated_sizes
+                .lock()
+                .unwrap()
+                .get(package_id)
+                .copied()
+                .unwrap_or(100))
+        }
+
         fn read_metadata_with_budget(
             &self,
             user_id: AndroidUserId,
@@ -2605,30 +2783,16 @@ mod tests {
                 .unwrap()
                 .push(max_transfer_bytes);
             if self.metadata_limit_error.load(Ordering::SeqCst) {
-                let single_package_limit = ScanStrategy::Smart.budgets().max_apk_transfer_bytes;
-                if max_transfer_bytes <= single_package_limit {
-                    let mut result = metadata(
-                        ApplicationLabelState::Available,
-                        ApplicationIconState::Available,
-                    );
-                    result.device_id = self.inventory.device_id;
-                    result.session_revision = self.inventory.session_revision;
-                    result.user_id = user_id;
-                    result.package_id = package_id.to_owned();
-                    result.transferred_bytes = 100;
-                    result.peak_staging_bytes = 100;
-                    return Ok(result);
-                }
                 return Err(DeviceError::new(DeviceErrorCode::ApkLimitExceeded)
                     .with_output_details(
                         crate::device::DeviceOperationKind::ReadApk,
-                        single_package_limit.saturating_add(1),
-                        single_package_limit,
+                        max_transfer_bytes.saturating_add(1),
+                        max_transfer_bytes,
                         crate::device::DeviceOutputStream::Stdout,
                     )
                     .with_transfer_details(
-                        single_package_limit.saturating_add(1),
-                        single_package_limit.min(_max_staging_bytes),
+                        max_transfer_bytes.saturating_add(1),
+                        max_transfer_bytes.min(_max_staging_bytes),
                     ));
             }
             let mut result = metadata(
@@ -3025,6 +3189,8 @@ mod tests {
         .unwrap();
         assert_eq!(report.coverage.permission_inspected, 12);
         assert_eq!(report.coverage.metadata_inspected, 4);
+        assert_eq!(report.coverage.metadata_size_estimates, 4);
+        assert_eq!(report.coverage.metadata_deferred_for_transfer_budget, 0);
         assert_eq!(report.coverage.metadata_triage_inspected, 0);
         assert_eq!(report.coverage.metadata_coverage_sampled, 4);
         assert_eq!(report.coverage.apk_transfer_bytes, 400);
@@ -3041,7 +3207,43 @@ mod tests {
     }
 
     #[test]
-    fn deep_scan_passes_remaining_aggregate_bytes_and_keeps_capped_failures_partial() {
+    fn oversized_apk_candidates_are_deferred_before_transfer_and_do_not_monopolize_the_scan() {
+        let source = FakeScanSource::new(20);
+        for application in &source.inventory.applications {
+            source
+                .estimated_sizes
+                .lock()
+                .unwrap()
+                .insert(application.package_id.clone(), 80 * 1024 * 1024);
+        }
+        let report = fake_scan(
+            &source,
+            AndroidUserId::from_raw(0),
+            ScanStrategy::Smart,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(report.coverage.metadata_size_estimates, 4);
+        assert_eq!(report.coverage.metadata_inspected, 0);
+        assert_eq!(report.coverage.metadata_deferred_for_transfer_budget, 4);
+        assert_eq!(report.coverage.apk_transfer_bytes, 0);
+        assert!(source.metadata_limits.lock().unwrap().is_empty());
+        assert_eq!(
+            report
+                .applications
+                .iter()
+                .filter(|application| {
+                    application.metadata_skip_reason
+                        == Some(ScanSkipReason::PerApplicationTransferBudget)
+                })
+                .count(),
+            4
+        );
+        assert_eq!(report.completion, ScanCompletion::Partial);
+    }
+
+    #[test]
+    fn deep_scan_keeps_failed_reads_inside_equal_per_candidate_transfer_shares() {
         let source = FakeScanSource::new(16);
         source.metadata_limit_error.store(true, Ordering::SeqCst);
         let report = fake_scan(
@@ -3054,24 +3256,22 @@ mod tests {
         assert_eq!(report.coverage.metadata_inspected, 12);
         assert_eq!(
             report.coverage.apk_transfer_bytes,
-            512 * 1024 * 1024 + 1_002
+            ScanStrategy::Deep.budgets().max_apk_transfer_bytes
         );
         assert_eq!(
             report.coverage.peak_staging_bytes,
-            ScanStrategy::Deep.budgets().max_staging_bytes
+            ScanStrategy::Deep.budgets().max_apk_transfer_bytes / 12 - 1
         );
         assert_eq!(
             &source.metadata_limits.lock().unwrap()[..3],
             [
-                ScanStrategy::Deep.budgets().max_apk_transfer_bytes - 1,
-                ScanStrategy::Deep.budgets().max_apk_transfer_bytes
-                    - ScanStrategy::Smart.budgets().max_apk_transfer_bytes
-                    - 2,
-                ScanStrategy::Smart.budgets().max_apk_transfer_bytes - 3,
+                ScanStrategy::Deep.budgets().max_apk_transfer_bytes / 12 - 1,
+                ScanStrategy::Deep.budgets().max_apk_transfer_bytes / 12 - 1,
+                ScanStrategy::Deep.budgets().max_apk_transfer_bytes / 12 - 1,
             ]
             .as_slice()
         );
-        assert_eq!(report.coverage.failed_sections, 2);
+        assert_eq!(report.coverage.failed_sections, 12);
         assert_eq!(report.completion, ScanCompletion::Partial);
     }
 

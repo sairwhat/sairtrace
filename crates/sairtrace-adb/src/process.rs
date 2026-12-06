@@ -21,6 +21,7 @@ const MAX_PACKAGE_LIST_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_PACKAGE_DUMP_OUTPUT: usize = 16 * 1024 * 1024;
 const MAX_LAUNCHER_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_APK_PATH_OUTPUT: usize = 16 * 1024;
+const MAX_APK_SIZE_OUTPUT: usize = 4 * 1024;
 // A Galaxy A71 Chrome base APK measured 230,592,792 bytes. This bounded cap
 // leaves room for that legitimate artifact while keeping each transfer finite.
 pub(crate) const MAX_APK_OUTPUT: usize = 256 * 1024 * 1024;
@@ -80,6 +81,11 @@ pub(crate) enum AdbOperation<'a> {
         user_id: u32,
         package_id: &'a str,
     },
+    EstimateApkSizes {
+        serial: &'a str,
+        transport_id: &'a str,
+        paths: &'a [String],
+    },
     ReadApk {
         serial: &'a str,
         transport_id: &'a str,
@@ -120,6 +126,7 @@ impl AdbOperation<'_> {
             Self::DumpPackages { .. } => Some(DeviceOperationKind::DumpPackages),
             Self::QueryLaunchers { .. } => Some(DeviceOperationKind::QueryLaunchers),
             Self::ResolveApkPaths { .. } => Some(DeviceOperationKind::ResolveApkPaths),
+            Self::EstimateApkSizes { .. } => Some(DeviceOperationKind::EstimateApkSize),
             Self::ReadApk { .. } => Some(DeviceOperationKind::ReadApk),
             Self::DumpApplicationPermissions { .. } => {
                 Some(DeviceOperationKind::DumpApplicationPermissions)
@@ -232,6 +239,24 @@ impl AdbOperation<'_> {
                 OsString::from(user_id.to_string()),
                 OsString::from(package_id),
             ],
+            Self::EstimateApkSizes {
+                serial,
+                transport_id,
+                paths,
+            } => {
+                let mut arguments = vec![
+                    OsString::from("-s"),
+                    OsString::from(serial),
+                    OsString::from("-t"),
+                    OsString::from(transport_id),
+                    OsString::from("shell"),
+                    OsString::from("stat"),
+                    OsString::from("-c"),
+                    OsString::from("%s"),
+                ];
+                arguments.extend(paths.iter().map(OsString::from));
+                arguments
+            }
             Self::ReadApk {
                 serial,
                 transport_id,
@@ -332,6 +357,7 @@ impl AdbOperation<'_> {
             Self::DumpPackages { .. } => Duration::from_secs(30),
             Self::QueryLaunchers { .. } => Duration::from_secs(20),
             Self::ResolveApkPaths { .. } => Duration::from_secs(15),
+            Self::EstimateApkSizes { .. } => Duration::from_secs(5),
             Self::ReadApk { .. } => Duration::from_secs(45),
             Self::DumpApplicationPermissions { .. } => Duration::from_secs(15),
             Self::ReadApplicationAppOps { .. } => Duration::from_secs(8),
@@ -351,6 +377,7 @@ impl AdbOperation<'_> {
             Self::DumpPackages { .. } => MAX_PACKAGE_DUMP_OUTPUT,
             Self::QueryLaunchers { .. } => MAX_LAUNCHER_OUTPUT,
             Self::ResolveApkPaths { .. } => MAX_APK_PATH_OUTPUT,
+            Self::EstimateApkSizes { .. } => MAX_APK_SIZE_OUTPUT,
             Self::ReadApk { .. } => MAX_APK_OUTPUT,
             Self::DumpApplicationPermissions { .. } => MAX_PERMISSION_PACKAGE_OUTPUT,
             Self::ReadApplicationAppOps { .. } | Self::ReadSecureSetting { .. } => {
@@ -1027,6 +1054,45 @@ mod tests {
             }
             .max_output_bytes(),
             256 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn apk_size_preflight_is_pinned_bounded_and_uses_only_stat_for_validated_paths() {
+        let paths = vec![
+            "/data/app/~~safe/example/base.apk".to_owned(),
+            "/data/app/~~safe/example/split_config.en.apk".to_owned(),
+        ];
+        let operation = AdbOperation::EstimateApkSizes {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            paths: &paths,
+        };
+        let arguments = operation
+            .arguments()
+            .into_iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            arguments,
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "stat",
+                "-c",
+                "%s",
+                "/data/app/~~safe/example/base.apk",
+                "/data/app/~~safe/example/split_config.en.apk",
+            ]
+        );
+        assert_eq!(operation.timeout(), Duration::from_secs(5));
+        assert_eq!(operation.max_output_bytes(), 4 * 1024);
+        assert_eq!(
+            operation.diagnostic_kind(),
+            Some(DeviceOperationKind::EstimateApkSize)
         );
     }
 

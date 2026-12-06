@@ -8,6 +8,7 @@ use std::{
 
 use sairtrace_core::{
     application::{AndroidUserId, ApplicationInventoryService},
+    detection::ScanDataSource,
     device::{
         AdbToolSource, CancellationToken, DeviceError, DeviceErrorCode, DeviceService, DeviceState,
         DeviceTransport, MetadataField, MetadataUnavailableReason,
@@ -65,6 +66,11 @@ enum RecordedOperation {
         transport_id: String,
         user_id: u32,
         package_id: String,
+    },
+    EstimateApkSizes {
+        serial: String,
+        transport_id: String,
+        paths: Vec<String>,
     },
     ReadApk {
         serial: String,
@@ -230,6 +236,15 @@ impl ProcessExecutor for FakeExecutor {
                 transport_id: transport_id.to_owned(),
                 user_id,
                 package_id: package_id.to_owned(),
+            },
+            AdbOperation::EstimateApkSizes {
+                serial,
+                transport_id,
+                paths,
+            } => RecordedOperation::EstimateApkSizes {
+                serial: serial.to_owned(),
+                transport_id: transport_id.to_owned(),
+                paths: paths.to_vec(),
             },
             AdbOperation::ReadApk {
                 serial,
@@ -1475,6 +1490,67 @@ fn metadata_inventory_replies(present: &Reply) -> Vec<Reply> {
         reply("com.example.tool/.MainActivity\n"),
         present.clone(),
     ]
+}
+
+#[test]
+fn metadata_size_estimate_is_read_only_profile_bound_and_selects_only_base_and_locale_split() {
+    let present = device_list_reply("USB-A device transport_id:5 model:Authorized_Test_Device\n");
+    let mut replies = metadata_inventory_replies(&present);
+    replies.extend([
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        reply("package:/data/app/~~safe/com.example.tool/base.apk\npackage:/data/app/~~safe/com.example.tool/split_config.en.apk\npackage:/data/app/~~safe/com.example.tool/split_config.arm64_v8a.apk\n"),
+        reply("230592792\n31457280\n"),
+        present,
+    ]);
+    let fixture = service_with_fake_apk(replies);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("device refresh");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select authorized device");
+    fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect("inventory establishes package identity");
+
+    let estimated = fixture
+        .service
+        .estimate_metadata_transfer_bytes(
+            AndroidUserId::from_raw(0),
+            "com.example.tool",
+            "en-US",
+            &CancellationToken::new(),
+        )
+        .expect("selected profile APK size estimate");
+    assert_eq!(estimated, 262_050_072);
+    let operations = fixture.executor.operations();
+    assert!(operations.contains(&RecordedOperation::EstimateApkSizes {
+        serial: "USB-A".into(),
+        transport_id: "5".into(),
+        paths: vec![
+            "/data/app/~~safe/com.example.tool/base.apk".into(),
+            "/data/app/~~safe/com.example.tool/split_config.en.apk".into(),
+        ],
+    }));
+    assert!(
+        !operations
+            .iter()
+            .any(|operation| matches!(operation, RecordedOperation::ReadApk { .. })),
+        "size preflight must not transfer APK contents"
+    );
+    assert!(operations.iter().all(|operation| match operation {
+        RecordedOperation::EstimateApkSizes {
+            serial,
+            transport_id,
+            ..
+        } => serial == "USB-A" && transport_id == "5",
+        _ => true,
+    }));
 }
 
 #[test]

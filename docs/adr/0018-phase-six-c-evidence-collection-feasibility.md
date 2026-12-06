@@ -26,6 +26,10 @@ For further investigation, prefer an optional hybrid with an explicit ADB-only f
 - Selective APK reads may be explored as a narrow experiment, but a partial signing block cannot establish whole-file signature validity and no remote shell escape hatch is permitted.
 - Android developer-verification requirements and direct-distribution rules can change; recheck official policy before any release.
 
+## Phase 6D evidence update
+
+The direct-service Galaxy A71 observation and the four-option recommendation were updated in [the feasibility report](../PHASE-6C-EVIDENCE-ARCHITECTURE.md). The ADB path now performs bounded APK-size preflight for selected scan candidates and enforces a fixed share of the existing aggregate budget per candidate. This improves fairness but does not resolve low coverage on large APK sets. The optional hybrid recommendation remains proposed; no companion, selective remote reader, new permission, or architecture replacement is approved by this ADR.
+
 ## Approval boundary
 
 This is a recommendation only. Phase 6C authorizes the feasibility study, not a new Android application, companion installation, helper protocol, remote-range APK collector, or architecture replacement. Phase 6 remains unapproved and unmerged; Phase 7 is unauthorized.
