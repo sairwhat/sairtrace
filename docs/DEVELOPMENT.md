@@ -77,3 +77,7 @@ The Threat Detection view requires the selected, authorized device and an explic
 ## Phase 6C review boundary
 
 The isolated browser preview is available through `pnpm ui:preview` at `http://127.0.0.1:1421`; it contains synthetic fixtures and has no device or scan-service imports. Run `pnpm ui:preview:build` to verify its separate output. The normal `pnpm build` and Tauri build use only the production entry. Native visual acceptance remains an owner review gate even when frontend tests, preview builds, and native process startup pass. Phase 6C does not authorize companion implementation, installation, architecture replacement, Phase 6 merge, or Phase 7.
+
+## Phase 6D review boundary
+
+The owner accepted the Phase 6C visual direction as the baseline for readability refinements on 2026-12-06. Phase 6D adds persisted interface scale, improved scan coverage/result hierarchy, and read-only APK-size preflight within the existing transfer budget. Phase 6 remains pending owner acceptance and unmerged; no Phase 7 work is authorized. Use the fixture-local Gradle Wrapper documented in `fixtures/android-detection-lab/README.md` rather than a globally installed Gradle. This host currently lacks Android Platform 36 and the cached Gradle distribution cannot initialize its Windows native services; do not accept SDK terms or install test APKs without a separate owner action.
