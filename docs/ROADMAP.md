@@ -109,7 +109,7 @@ Linux/macOS and wireless support are later work unless explicitly scheduled and 
 
 ## Phase 6C frontend rebuild and evidence architecture record
 
-- Phase / branch / commit: Phase 6C — Frontend Rebuild and Evidence Collection Architecture / `feature/phase-6-threat-detection` / commits recorded after review below.
+- Phase / branch / commit: Phase 6C — Frontend Rebuild and Evidence Collection Architecture / `feature/phase-6-threat-detection` / frontend `9062c8d`, verification `7ad688e`, feasibility `c958c26`.
 - Authorization (date and scope): Authorized 2026-12-06. Scope covers complete frontend presentation rebuild, isolated synthetic browser preview, local/native verification, evidence-collection feasibility study, benign fixture validation plan, documentation, and branch commits/push. Companion implementation/install, architecture replacement, Phase 6 acceptance/merge, and Phase 7 are excluded.
 - Implementation status: Presentation rebuilt using the retained React/TypeScript/Vite/Tailwind/Tauri stack, local Inter font, semantic themes, SairTrace-owned Radix-based controls, compact device-aware shell, inventory master/detail, and scan workspace. Isolated preview is dev-only and synthetic. Existing typed IPC, Rust scan logic, ADB-only architecture and device protections remain unchanged. Feasibility report recommends only for owner review an optional hybrid with ADB fallback.
 - Checks and evidence: See Phase 6C entry in [TESTING](TESTING.md). Frontend lint/typecheck/tests/production build and separate preview build are recorded there. Native debug build and process startup smoke are recorded there. Host capture limitations mean automated checks do not substitute for owner visual review.
