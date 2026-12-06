@@ -35,11 +35,13 @@ export function ApplicationInventoryPanel({
   sessionRevision,
   mode = "simple",
   onInventorySummary,
+  targetPackageId = null,
 }: {
   deviceId: number | null;
   sessionRevision: number | null;
   mode?: ViewingMode;
   onInventorySummary?: (summary: { count: number; deviceId: number; sessionRevision: number; userId: number } | null) => void;
+  targetPackageId?: string | null;
 }) {
   const hasSelectedSession = deviceId !== null && sessionRevision !== null;
   const sessionKey = hasSelectedSession ? `${deviceId}:${sessionRevision}` : "none";
@@ -140,6 +142,17 @@ export function ApplicationInventoryPanel({
       }
     };
   }, [hasSelectedSession, loadProfiles, onInventorySummary, sessionKey]);
+
+  useEffect(() => {
+    if (!targetPackageId) return;
+    setSearch(targetPackageId);
+    setPage(0);
+  }, [targetPackageId]);
+
+  useEffect(() => {
+    if (!targetPackageId || !inventory?.applications.some((application) => application.packageId === targetPackageId)) return;
+    setSelectedPackageId(targetPackageId);
+  }, [inventory, targetPackageId]);
 
   const refreshInventory = async () => {
     if (!hasSelectedSession || userId === null || busyRef.current) return;
@@ -356,6 +369,8 @@ export function ApplicationInventoryPanel({
           </Button>
         </div>
       </header>
+
+      {targetPackageId ? <p className="targeted-inspection-note" role="status">Selected from scan: <code>{targetPackageId}</code>. Choose Load inventory to read its current profile details, then select it to inspect metadata or permissions.</p> : null}
 
       {error ? <OperationErrorPanel error={error} mode={mode} /> : null}
 

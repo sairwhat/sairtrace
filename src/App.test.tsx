@@ -10,6 +10,7 @@ afterEach(() => {
   window.localStorage.clear();
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.themePreference;
+  delete document.documentElement.dataset.interfaceScale;
 });
 
 describe("SairTrace workstation shell", () => {
@@ -62,6 +63,21 @@ describe("SairTrace workstation shell", () => {
     expect(window.localStorage.getItem("st.theme")).toBe("dark");
     expect(window.localStorage.getItem("st.scanStrategy")).toBe("deep");
     expect(screen.queryByLabelText(/ADB executable path/i)).toBeNull();
+  });
+
+  it.each(["100", "110", "125", "150"] as const)("persists the %s%% interface scale and applies it to the workspace", async (scale) => {
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("combobox", { name: "Interface size" }));
+    await user.click(screen.getByRole("option", { name: `${scale}%` }));
+    expect(window.localStorage.getItem("st.interfaceScale")).toBe(scale);
+    expect(document.documentElement.dataset.interfaceScale).toBe(scale);
+    expect(document.querySelector(".app-shell")?.getAttribute("data-interface-scale")).toBe(scale);
+
+    unmount();
+    render(<App />);
+    expect(document.querySelector(".app-shell")?.getAttribute("data-interface-scale")).toBe(scale);
   });
 
   it("uses the native bridge only in the desktop shell", () => {

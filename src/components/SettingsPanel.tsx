@@ -5,6 +5,7 @@ import { SelectControl } from "./ui/select";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type ViewingModePreference = "simple" | "advanced";
+export type InterfaceScalePreference = "100" | "110" | "125" | "150";
 
 export function SettingsPanel({
   theme,
@@ -13,6 +14,8 @@ export function SettingsPanel({
   onModeChange,
   defaultStrategy,
   onDefaultStrategyChange,
+  interfaceScale,
+  onInterfaceScaleChange,
   deviceSnapshot,
 }: {
   theme: ThemePreference;
@@ -21,6 +24,8 @@ export function SettingsPanel({
   onModeChange: (mode: ViewingModePreference) => void;
   defaultStrategy: ScanStrategy;
   onDefaultStrategyChange: (strategy: ScanStrategy) => void;
+  interfaceScale: InterfaceScalePreference;
+  onInterfaceScaleChange: (scale: InterfaceScalePreference) => void;
   deviceSnapshot: DeviceSnapshot | null;
 }) {
   return (
@@ -34,6 +39,12 @@ export function SettingsPanel({
           <span><strong>Theme</strong><small>System follows your Windows appearance setting.</small></span>
           <SelectControl id="theme-preference" label="Theme" value={theme} onValueChange={(value) => onThemeChange(value as ThemePreference)} options={[
             { value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" },
+          ]} />
+        </label>
+        <label className="setting-row" htmlFor="interface-scale-preference">
+          <span><strong>Interface size</strong><small>Scales the workspace layout alongside Windows display scaling.</small></span>
+          <SelectControl id="interface-scale-preference" label="Interface size" value={interfaceScale} onValueChange={(value) => onInterfaceScaleChange(value as InterfaceScalePreference)} options={[
+            { value: "100", label: "100%" }, { value: "110", label: "110%" }, { value: "125", label: "125%" }, { value: "150", label: "150%" },
           ]} />
         </label>
       </section>

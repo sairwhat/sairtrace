@@ -77,6 +77,8 @@ export type ScanCoverage = {
   totalApplications: number;
   permissionInspected: number;
   metadataInspected: number;
+  metadataSizeEstimates: number;
+  metadataDeferredForTransferBudget: number;
   metadataTriageInspected: number;
   metadataCoverageSampled: number;
   partialApplications: number;

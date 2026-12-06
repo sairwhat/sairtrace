@@ -48,4 +48,12 @@ Preview components use only `org.example.*` fixtures and do not import device, i
 - Use keyboard navigation for the sidebar, tabs, and dropdowns; verify visible focus and focus return.
 - Resize the window and confirm that table and detail areas scroll independently without horizontal page overflow.
 - Confirm product views contain only current-session values and that the development preview warning remains visible.
-- Owner visual acceptance is pending. Browser preview, component tests, and a process startup smoke do not count as owner acceptance.
+- The owner accepted the Phase 6C visual direction as the design baseline on 2026-12-06. Review of the Phase 6D readability changes at native window sizes, themes and scales remains pending. Browser preview, component tests, and process startup do not count as owner acceptance.
+
+## Phase 6D readability refinement
+
+Phase 6D adds a locally persisted interface-size preference with 100%, 110%, 125% and 150% values. Typography, contrast, control heights, finding rows and scan coverage were revised within the accepted Phase 6C visual direction; navigation, dark-first shell, device context and status bar remain the same. Threat results put higher concern classifications first, show inventory/detail/permission/metadata coverage separately, keep budget and parser detail in Advanced Mode, and provide a direct route from a result to that package in inventory. Packages deferred or not inspected remain present and explicitly labeled.
+
+The preference applies layout-aware CSS `zoom` to the application shell and compensates the shell's viewport width and height. It does not use a global `transform`, which would leave layout and hit-target geometry unscaled. Scale-specific responsive breakpoints account for the fact that CSS viewport media queries are evaluated independently of an element's `zoom`. The application does not set WebView2's native zoom factor. Windows continues to apply the DPI scaling reported to the native window; the preference composes with that OS scaling. The owner can choose a lower SairTrace scale when Windows scaling already makes the interface large.
+
+Frontend tests verify all four preference values are applied and retained after a component restart. They do not validate pixel layout at every display-DPI/scale/window-size combination. Native rendered review at normal and compact sizes, both themes, and 100%/150% remains part of owner acceptance; this host's earlier WebView capture limitation is recorded in [TESTING](TESTING.md).

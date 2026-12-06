@@ -1,6 +1,6 @@
 # ADR 0017: Phase 6C frontend presentation and visual preview
 
-Status: Proposed implementation detail; Phase 6C work authorized 2026-12-06; owner visual acceptance pending. This ADR does not approve or merge Phase 6.
+Status: Proposed implementation detail; Phase 6C work authorized 2026-12-06. The owner accepted the Phase 6C visual direction as the design baseline on 2026-12-06; review of the Phase 6D readability refinement and Phase 6 acceptance remain pending. This ADR does not approve or merge Phase 6.
 
 ## Context
 

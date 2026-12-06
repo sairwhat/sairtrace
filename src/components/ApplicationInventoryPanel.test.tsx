@@ -284,6 +284,21 @@ await user.click(await screen.findByRole("option", { name: /Primary profile/ }))
     expect(screen.getByText("1 applications shown from 2 packages in profile 0.")).toBeTruthy();
   });
 
+  it("selects a package targeted from a scan after the current profile inventory loads", async () => {
+    const user = userEvent.setup();
+    readApplicationInventory.mockResolvedValue(singleApplicationInventory("com.example.target"));
+    render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} targetPackageId="com.example.target" />);
+
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+    await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+
+    expect(screen.getByText(/Selected from scan:/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /com.example.target/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Read APK metadata" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inspect permissions" })).toBeTruthy();
+  });
+
   it("ignores an inventory response after the device session changes", async () => {
     let resolveInventory: ((value: unknown) => void) | undefined;
     readApplicationInventory.mockReturnValue(new Promise((resolve) => { resolveInventory = resolve; }));

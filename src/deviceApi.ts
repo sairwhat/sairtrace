@@ -47,6 +47,7 @@ export type DeviceOperation =
   | "dumpPackages"
   | "queryLaunchers"
   | "resolveApkPaths"
+  | "estimateApkSize"
   | "readApk"
   | "dumpApplicationPermissions"
   | "readApplicationAppOps"
@@ -196,7 +197,7 @@ function isDeviceDiagnostic(value: unknown): value is DeviceDiagnostic {
   const operations = new Set<DeviceOperation>([
     "deviceDiscovery", "deviceMetadata", "profileListing", "inventoryRead",
     "permissionInspection", "apkMetadataExtraction", "threatScan", "deviceRequest",
-    "listUsers", "listPackages", "dumpPackages", "queryLaunchers", "resolveApkPaths",
+    "listUsers", "listPackages", "dumpPackages", "queryLaunchers", "resolveApkPaths", "estimateApkSize",
     "readApk", "dumpApplicationPermissions", "readApplicationAppOps", "readSecureSetting",
     "dumpDevicePolicy", "dumpDeviceIdle",
   ]);
@@ -217,7 +218,7 @@ function isDeviceDiagnostic(value: unknown): value is DeviceDiagnostic {
     Number.isSafeInteger(diagnostic.observedBytes) &&
     Number.isSafeInteger(diagnostic.limitBytes) &&
     (diagnostic.observedBytes as number) >= 0 &&
-    (diagnostic.observedBytes as number) <= 257 * 1024 * 1024 &&
+    (diagnostic.observedBytes as number) <= (diagnostic.operation === "estimateApkSize" ? 1024 : 257) * 1024 * 1024 &&
     (diagnostic.limitBytes as number) > 0 &&
     (diagnostic.limitBytes as number) <= 256 * 1024 * 1024;
   return typeof diagnostic.code === "string" && knownCodes.has(diagnostic.code) &&

@@ -27,7 +27,7 @@
   --st-surface-muted: #eef2f2;
   --st-ink: #142126;
   --st-ink-soft: #43575d;
-  --st-ink-muted: #697a7f;
+  --st-ink-muted: #53676d;
   --st-line: #d9e1e3;
   --st-line-strong: #c7d1d4;
   --st-sidebar: #121b1e;
@@ -81,7 +81,7 @@
 
 * { box-sizing: border-box; }
 html, body, #root { width: 100%; min-width: 320px; min-height: 100%; margin: 0; }
-body { min-height: 100vh; color: var(--st-ink); background: var(--st-canvas); font-family: var(--st-font); font-size: 13px; line-height: 1.48; }
+body { min-height: 100vh; color: var(--st-ink); background: var(--st-canvas); font-family: var(--st-font); font-size: 14px; line-height: 1.55; }
 button, input, select, textarea { color: inherit; font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }

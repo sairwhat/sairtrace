@@ -39,6 +39,8 @@ function report(overrides: Partial<ThreatScanReport> = {}): ThreatScanReport {
       totalApplications: 1,
       permissionInspected: 1,
       metadataInspected: 0,
+      metadataSizeEstimates: 0,
+      metadataDeferredForTransferBudget: 0,
       metadataTriageInspected: 0,
       metadataCoverageSampled: 0,
       partialApplications: 0,
@@ -144,6 +146,77 @@ describe("ThreatScanPanel", () => {
     expect(screen.getByText("scanMetadataInspection", { selector: "code" })).toBeTruthy();
     expect(screen.getByText("1,025 / 1,024 bytes", { selector: "code" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy sanitized diagnostics" })).toBeTruthy();
+  });
+
+  it("separates inventory and detail coverage and keeps budget diagnostics in Advanced mode", async () => {
+    const application: ThreatScanReport["applications"][number] = {
+      packageId: "org.example.fixture",
+      applicationKind: "thirdParty",
+      classification: "insufficientEvidence",
+      metadataState: "skipped",
+      permissionState: "available",
+      metadataSkipReason: "perApplicationTransferBudget",
+      permissionSkipReason: null,
+      metadataError: "apkLimitExceeded",
+      permissionError: null,
+      metadataDiagnostic: null,
+      permissionDiagnostic: null,
+      findings: [],
+      evidence: [],
+      limitations: [],
+    };
+    const completedReport = report({
+      completion: "partial",
+      coverage: {
+        ...report().coverage,
+        totalApplications: 1,
+        permissionInspected: 1,
+        metadataSizeEstimates: 1,
+        metadataDeferredForTransferBudget: 1,
+      },
+      applications: [application],
+    });
+    mocks.runScan.mockResolvedValue(completedReport);
+    const user = userEvent.setup();
+    const { rerender } = render(<ThreatScanPanel deviceId={7} sessionRevision={2} mode="simple" />);
+    await user.click(await screen.findByRole("button", { name: "Start Smart Scan" }));
+
+    expect(await screen.findByRole("progressbar", { name: "Permissions: 100 percent" })).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "APK metadata: 0 percent" })).toBeTruthy();
+    expect(screen.getByText(/deferred before transfer: exceeds this scan slot/i)).toBeTruthy();
+    expect(screen.queryByText("Advanced scan metrics and limits")).toBeNull();
+
+    rerender(<ThreatScanPanel deviceId={7} sessionRevision={2} mode="advanced" />);
+    expect(screen.getByText("Advanced scan metrics and limits")).toBeTruthy();
+    expect(screen.getByText("Metadata candidates deferred by transfer budget")).toBeTruthy();
+  });
+
+  it("routes an uninspected result to targeted inventory inspection", async () => {
+    const application: ThreatScanReport["applications"][number] = {
+      packageId: "org.example.uninspected",
+      applicationKind: "thirdParty",
+      classification: "notInspected",
+      metadataState: "skipped",
+      permissionState: "skipped",
+      metadataSkipReason: "strategyBudget",
+      permissionSkipReason: "strategyBudget",
+      metadataError: null,
+      permissionError: null,
+      metadataDiagnostic: null,
+      permissionDiagnostic: null,
+      findings: [],
+      evidence: [],
+      limitations: [],
+    };
+    const onInspectPackage = vi.fn();
+    mocks.runScan.mockResolvedValue(report({ applications: [application] }));
+    const user = userEvent.setup();
+    render(<ThreatScanPanel deviceId={7} sessionRevision={2} mode="simple" onInspectPackage={onInspectPackage} />);
+    await user.click(await screen.findByRole("button", { name: "Start Smart Scan" }));
+    await user.click(await screen.findByText("org.example.uninspected", { selector: "code" }));
+    await user.click(screen.getByRole("button", { name: "Inspect this package in inventory" }));
+
+    expect(onInspectPackage).toHaveBeenCalledWith("org.example.uninspected");
   });
 });
 

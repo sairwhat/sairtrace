@@ -22,7 +22,7 @@ import {
 import { DevicePanel } from "./components/DevicePanel";
 import { ApplicationInventoryPanel } from "./components/ApplicationInventoryPanel";
 import { ThreatScanPanel } from "./components/ThreatScanPanel";
-import { SettingsPanel, type ThemePreference, type ViewingModePreference } from "./components/SettingsPanel";
+import { SettingsPanel, type InterfaceScalePreference, type ThemePreference, type ViewingModePreference } from "./components/SettingsPanel";
 import { Tabs, TabsList, TabsTrigger } from "./components/ui/tabs";
 import type { DeviceSessionView } from "./components/DevicePanel";
 import type { DeviceMetadata, DeviceSnapshot } from "./deviceApi";
@@ -54,11 +54,13 @@ export function App() {
   const [theme, setTheme] = useState<ThemePreference>(() => readStored("st.theme", isThemePreference, "system"));
   const [mode, setMode] = useState<ViewingModePreference>(() => readStored("st.mode", isViewingMode, "simple"));
   const [defaultStrategy, setDefaultStrategy] = useState<ScanStrategy>(() => readStored("st.scanStrategy", isScanStrategy, "smart"));
+  const [interfaceScale, setInterfaceScale] = useState<InterfaceScalePreference>(() => readStored("st.interfaceScale", isInterfaceScale, "100"));
   const [collapsed, setCollapsed] = useState(false);
   const [deviceSession, setDeviceSession] = useState<DeviceSessionView>({ revision: null, selectedDeviceId: null });
   const [deviceSnapshot, setDeviceSnapshot] = useState<DeviceSnapshot | null>(null);
   const [deviceMetadata, setDeviceMetadata] = useState<DeviceMetadata | null>(null);
   const [inventorySummary, setInventorySummary] = useState<InventorySummary | null>(null);
+  const [inventoryTargetPackage, setInventoryTargetPackage] = useState<string | null>(null);
   const [lastScan, setLastScan] = useState<ThreatScanReport | null>(null);
 
   const handleSessionChange = useCallback((session: DeviceSessionView) => {
@@ -92,16 +94,21 @@ export function App() {
     try { window.localStorage.setItem("st.scanStrategy", defaultStrategy); } catch { /* Preference persistence is optional. */ }
   }, [defaultStrategy]);
   useEffect(() => {
+    try { window.localStorage.setItem("st.interfaceScale", interfaceScale); } catch { /* Preferences remain usable when storage is unavailable. */ }
+    document.documentElement.dataset.interfaceScale = interfaceScale;
+  }, [interfaceScale]);
+  useEffect(() => {
     setInventorySummary(null);
     setLastScan(null);
     setDeviceMetadata(null);
+    setInventoryTargetPackage(null);
   }, [sessionKey]);
 
   const openScan = () => setActiveView(selectedDevice?.state === "ready" ? "detection" : "overview");
   const deviceLabel = selectedDevice?.modelHint || selectedDevice?.productHint || (selectedDevice ? "Android device" : "Connect a device");
 
   return (
-    <div className={`app-shell${collapsed ? " is-collapsed" : ""}`} data-mode={mode}>
+    <div className={`app-shell${collapsed ? " is-collapsed" : ""}`} data-mode={mode} data-interface-scale={interfaceScale}>
       <a className="skip-link" href="#main-content">Skip to content</a>
 
       <aside className="sidebar" aria-label="SairTrace workspace">
@@ -177,9 +184,9 @@ export function App() {
                 <DevicePanel monitoring={activeView === "overview" || activeView === "inventory"} onSessionChange={handleSessionChange} onSnapshotChange={handleSnapshotChange} onMetadataChange={setDeviceMetadata} mode={mode} />
               </details>
             </div>
-            {activeView === "inventory" ? <ApplicationInventoryPanel deviceId={deviceSession.selectedDeviceId} key={sessionKey} mode={mode} onInventorySummary={handleInventorySummary} sessionRevision={deviceSession.revision} /> : null}
-            {activeView === "detection" ? <ThreatScanPanel deviceId={deviceSession.selectedDeviceId} key={sessionKey} mode={mode} defaultStrategy={defaultStrategy} onReport={handleScanReport} sessionRevision={deviceSession.revision} /> : null}
-            {activeView === "settings" ? <SettingsPanel theme={theme} onThemeChange={setTheme} mode={mode} onModeChange={setMode} defaultStrategy={defaultStrategy} onDefaultStrategyChange={setDefaultStrategy} deviceSnapshot={deviceSnapshot} /> : null}
+            {activeView === "inventory" ? <ApplicationInventoryPanel deviceId={deviceSession.selectedDeviceId} key={sessionKey} mode={mode} onInventorySummary={handleInventorySummary} sessionRevision={deviceSession.revision} targetPackageId={inventoryTargetPackage} /> : null}
+            {activeView === "detection" ? <ThreatScanPanel deviceId={deviceSession.selectedDeviceId} key={sessionKey} mode={mode} defaultStrategy={defaultStrategy} onReport={handleScanReport} onInspectPackage={(packageId) => { setInventoryTargetPackage(packageId); setActiveView("inventory"); }} sessionRevision={deviceSession.revision} /> : null}
+            {activeView === "settings" ? <SettingsPanel theme={theme} onThemeChange={setTheme} mode={mode} onModeChange={setMode} defaultStrategy={defaultStrategy} onDefaultStrategyChange={setDefaultStrategy} interfaceScale={interfaceScale} onInterfaceScaleChange={setInterfaceScale} deviceSnapshot={deviceSnapshot} /> : null}
             {activeView === "trace" || activeView === "history" ? <FutureModuleState view={activeView} /> : null}
           </div>
         </div>
@@ -295,3 +302,4 @@ function readStored<T extends string>(key: string, isAllowed: (value: string) =>
 function isThemePreference(value: string): value is ThemePreference { return value === "system" || value === "light" || value === "dark"; }
 function isViewingMode(value: string): value is ViewingModePreference { return value === "simple" || value === "advanced"; }
 function isScanStrategy(value: string): value is ScanStrategy { return value === "quick" || value === "smart" || value === "deep"; }
+function isInterfaceScale(value: string): value is InterfaceScalePreference { return value === "100" || value === "110" || value === "125" || value === "150"; }

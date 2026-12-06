@@ -82,6 +82,7 @@ function operationLabel(operation: DeviceOperation): string {
     dumpPackages: "ADB package details",
     queryLaunchers: "ADB launcher query",
     resolveApkPaths: "ADB APK path lookup",
+    estimateApkSize: "ADB APK size estimate",
     readApk: "ADB APK read",
     dumpApplicationPermissions: "ADB permission details",
     readApplicationAppOps: "ADB AppOps query",
