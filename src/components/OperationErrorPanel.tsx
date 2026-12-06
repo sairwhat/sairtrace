@@ -36,6 +36,8 @@ export function OperationErrorPanel({ error, mode }: { error: DeviceApiError; mo
                   {diagnostic.observedBytes !== undefined && diagnostic.limitBytes !== undefined ? (
                     <div><dt>Observed / limit</dt><dd><code>{diagnostic.observedBytes.toLocaleString()} / {diagnostic.limitBytes.toLocaleString()} bytes</code><small>{formatBytes(diagnostic.observedBytes)} / {formatBytes(diagnostic.limitBytes)}</small></dd></div>
                   ) : null}
+                  {diagnostic.exitCode !== undefined ? <div><dt>Process exit status</dt><dd><code>{diagnostic.exitCode}</code></dd></div> : null}
+                  {diagnostic.technicalDetail ? <div><dt>Technical category</dt><dd><code>{diagnostic.technicalDetail}</code></dd></div> : null}
                 </dl>
                 <button className="button-tertiary" type="button" onClick={() => void copyDiagnostic(diagnostic, setCopied)}>
                   {copied ? "Copied" : "Copy sanitized diagnostics"}
@@ -79,6 +81,7 @@ function operationLabel(operation: DeviceOperation): string {
     deviceRequest: "Device request",
     listUsers: "ADB list users",
     listPackages: "ADB list packages",
+    listPackagesWithInstallerMetadata: "ADB list packages with installer metadata",
     dumpPackages: "ADB package details",
     queryLaunchers: "ADB launcher query",
     resolveApkPaths: "ADB APK path lookup",
@@ -127,6 +130,8 @@ async function copyDiagnostic(diagnostic: DeviceDiagnostic, setCopied: (value: b
   if (diagnostic.outputStream) lines.push(`Output stream: ${diagnostic.outputStream}`);
   if (diagnostic.observedBytes !== undefined) lines.push(`Observed bytes: ${diagnostic.observedBytes}`);
   if (diagnostic.limitBytes !== undefined) lines.push(`Limit bytes: ${diagnostic.limitBytes}`);
+  if (diagnostic.exitCode !== undefined) lines.push(`Process exit status: ${diagnostic.exitCode}`);
+  if (diagnostic.technicalDetail) lines.push(`Technical category: ${diagnostic.technicalDetail}`);
 
   try {
     const text = lines.join("\n");

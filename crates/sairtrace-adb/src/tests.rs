@@ -31,7 +31,9 @@ use sairtrace_core::application::{
 #[derive(Clone)]
 struct Reply {
     stdout: Vec<u8>,
+    stderr: Vec<u8>,
     success: bool,
+    exit_code: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +53,7 @@ enum RecordedOperation {
         serial: String,
         transport_id: String,
         user_id: u32,
+        include_installer: bool,
     },
     DumpPackages {
         serial: String,
@@ -205,10 +208,12 @@ impl ProcessExecutor for FakeExecutor {
                 serial,
                 transport_id,
                 user_id,
+                include_installer,
             } => RecordedOperation::ListPackages {
                 serial: serial.to_owned(),
                 transport_id: transport_id.to_owned(),
                 user_id,
+                include_installer,
             },
             AdbOperation::DumpPackages {
                 serial,
@@ -312,13 +317,16 @@ impl ProcessExecutor for FakeExecutor {
             .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
             .pop_front()
             .ok_or_else(|| DeviceError::new(DeviceErrorCode::Internal))?;
-        if reply.stdout.len() > operation.max_output_bytes() {
+        if reply.stdout.len() > operation.max_output_bytes()
+            || reply.stderr.len() > operation.max_stderr_bytes()
+        {
             return Err(DeviceError::new(DeviceErrorCode::OutputLimitExceeded));
         }
         Ok(ProcessOutput {
             stdout: reply.stdout,
-            stderr: Vec::new(),
+            stderr: reply.stderr,
             success: reply.success,
+            exit_code: reply.exit_code,
         })
     }
 }
@@ -326,14 +334,27 @@ impl ProcessExecutor for FakeExecutor {
 fn reply(text: &str) -> Reply {
     Reply {
         stdout: text.as_bytes().to_vec(),
+        stderr: Vec::new(),
         success: true,
+        exit_code: Some(0),
     }
 }
 
 fn failed_reply(text: &str) -> Reply {
     Reply {
         stdout: text.as_bytes().to_vec(),
+        stderr: Vec::new(),
         success: false,
+        exit_code: Some(1),
+    }
+}
+
+fn failed_reply_with_stderr(stderr: &str, exit_code: i32) -> Reply {
+    Reply {
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+        success: false,
+        exit_code: Some(exit_code),
     }
 }
 
@@ -933,6 +954,7 @@ fn application_inventory_is_batched_per_user_and_pinned_to_selected_session() {
         serial: "USB-A".into(),
         transport_id: "5".into(),
         user_id: 0,
+        include_installer: true,
     }));
     assert!(operations.contains(&RecordedOperation::DumpPackages {
         serial: "USB-A".into(),
@@ -943,6 +965,203 @@ fn application_inventory_is_batched_per_user_and_pinned_to_selected_session() {
         transport_id: "5".into(),
         user_id: 0,
     }));
+}
+
+#[test]
+fn package_manager_installer_exception_falls_back_and_caches_session_capability() {
+    use sairtrace_core::application::{InventoryCompleteness, InventoryIssue, Observation};
+
+    let present = device_list_reply("USB-HW device transport_id:7 model:Huawei_Test\n");
+    let package_list_error = failed_reply_with_stderr(
+        "Exception occurred while executing:\njava.lang.IllegalArgumentException: Unknown package: com.vendor.missing\n",
+        255,
+    );
+    let package_rows = reply(
+        "package:com.huawei.localBackup versionCode:1 uid:10001\npackage:com.huawei.android.FloatTasks versionCode:2 uid:10002\n",
+    );
+    let package_dump = reply(
+        "Packages:\n  Package [com.huawei.localBackup] (abc):\n    versionName=1.0\n    flags=[ HAS_CODE ]\n    User 0: installed=true enabled=1\n  Package [com.huawei.android.FloatTasks] (def):\n    versionName=2.0\n    flags=[ SYSTEM ]\n    User 0: installed=true enabled=1\n",
+    );
+    let launcher_rows = reply("com.huawei.localBackup/.MainActivity\n");
+    let fixture = service_with([
+        version_reply(),
+        present.clone(),
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        package_list_error,
+        present.clone(), // session is checked before the compatibility fallback
+        package_rows.clone(),
+        package_dump.clone(),
+        launcher_rows.clone(),
+        present.clone(),
+        // The known session capability is reused on the next refresh.
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        package_rows,
+        package_dump,
+        launcher_rows,
+        present,
+    ]);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select");
+
+    for _ in 0..2 {
+        let inventory = fixture
+            .service
+            .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+            .expect("basic package inventory remains available");
+        assert_eq!(inventory.completeness, InventoryCompleteness::Partial);
+        assert!(
+            inventory
+                .issues
+                .contains(&InventoryIssue::InstallerMetadataUnavailable)
+        );
+        assert_eq!(inventory.applications.len(), 2);
+        let mixed_case = inventory
+            .applications
+            .iter()
+            .find(|application| application.package_id == "com.huawei.localBackup")
+            .expect("mixed-case package ID is preserved");
+        assert_eq!(mixed_case.installer_package, Observation::Unavailable);
+        assert_eq!(
+            mixed_case.launcher_visibility,
+            sairtrace_core::application::LauncherVisibility::Visible
+        );
+        assert_eq!(inventory.diagnostics.len(), 1);
+        let diagnostic = inventory.diagnostics[0];
+        assert_eq!(diagnostic.code, DeviceErrorCode::AdbCommandFailed);
+        assert_eq!(
+            diagnostic.operation,
+            Some(sairtrace_core::device::DeviceOperationKind::ListPackagesWithInstallerMetadata)
+        );
+        assert_eq!(
+            diagnostic.stage,
+            Some(sairtrace_core::device::DeviceOperationStage::InventoryRead)
+        );
+        assert_eq!(diagnostic.exit_code, Some(255));
+        assert_eq!(
+            diagnostic.technical_detail,
+            Some(sairtrace_core::device::DeviceDiagnosticDetail::PackageManagerException)
+        );
+        assert_eq!(
+            diagnostic.output_stream,
+            Some(sairtrace_core::device::DeviceOutputStream::Stderr)
+        );
+        assert_eq!(diagnostic.limit_bytes, Some(4 * 1024 * 1024));
+    }
+
+    let package_modes = fixture
+        .executor
+        .operations()
+        .into_iter()
+        .filter_map(|operation| match operation {
+            RecordedOperation::ListPackages {
+                include_installer, ..
+            } => Some(include_installer),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(package_modes, vec![true, false, false]);
+}
+
+#[test]
+fn ordinary_inventory_command_failure_keeps_a_still_valid_selected_session() {
+    let present = device_list_reply("USB-HW device transport_id:7 model:Huawei_Test\n");
+    let fixture = service_with([
+        version_reply(),
+        present.clone(),
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        failed_reply_with_stderr("synthetic package-manager I/O failure\n", 1),
+        // A separate pinned check confirms that the failed command did not
+        // change the selected transport session.
+        version_reply(),
+        present.clone(),
+        version_reply(),
+        present,
+    ]);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select");
+
+    let error = fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect_err("ordinary package query failure is surfaced");
+    assert_eq!(error.code, DeviceErrorCode::AdbCommandFailed);
+    assert_eq!(
+        error.stage,
+        Some(sairtrace_core::device::DeviceOperationStage::InventoryRead)
+    );
+    let refreshed = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("session refresh");
+    assert_eq!(refreshed.selected, Some(snapshot.devices[0].id));
+}
+
+#[test]
+fn installer_query_failure_rechecks_authorization_before_fallback() {
+    let present = device_list_reply("USB-HW device transport_id:7 model:Huawei_Test\n");
+    let unauthorized = device_list_reply("USB-HW unauthorized transport_id:8 model:Huawei_Test\n");
+    let fixture = service_with([
+        version_reply(),
+        present.clone(),
+        version_reply(),
+        present.clone(),
+        reply("Users:\n UserInfo{0:Owner:13} running\n"),
+        failed_reply_with_stderr(
+            "Exception occurred while executing:\njava.lang.IllegalArgumentException: Unknown package: com.vendor.missing\n",
+            255,
+        ),
+        unauthorized,
+    ]);
+    let snapshot = fixture
+        .service
+        .refresh(&CancellationToken::new())
+        .expect("refresh");
+    fixture
+        .service
+        .select(snapshot.devices[0].id, snapshot.revision, true)
+        .expect("select");
+
+    let error = fixture
+        .service
+        .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+        .expect_err("authorization change prevents package-list fallback");
+    assert_eq!(error.code, DeviceErrorCode::AuthorizationRequired);
+    assert_eq!(
+        fixture
+            .service
+            .read_application_inventory(AndroidUserId::from_raw(0), &CancellationToken::new())
+            .expect_err("authorization change clears the selection")
+            .code,
+        DeviceErrorCode::SelectionRequired
+    );
+    assert_eq!(
+        fixture
+            .executor
+            .operations()
+            .iter()
+            .filter(|operation| matches!(operation, RecordedOperation::ListPackages { .. }))
+            .count(),
+        1,
+        "the fallback must not run on an unauthorized transport"
+    );
 }
 
 #[test]
@@ -1289,7 +1508,7 @@ fn permission_report_is_discarded_when_transport_session_changes_during_read() {
         reply("Enabled Device Admins (User 0, provisioningState: 0):\n"),
         reply("null\n"),
         reply("Whitelist system apps:\ncom.android.system\nWhitelist user apps:\ncom.example.user\n"),
-        device_list_reply(""),
+        device_list_reply("USB-A device transport_id:6 model:Authorized_Test_Device\n"),
     ]);
     let fixture = service_with(replies);
     let snapshot = fixture
@@ -1371,7 +1590,7 @@ fn inventory_discards_results_when_the_selected_transport_session_changes() {
             "Packages:\n  Package [com.example.tool] (abc):\n    versionName=1\n    flags=[ HAS_CODE ]\n",
         ),
         reply("com.example.tool/.MainActivity\n"),
-        device_list_reply(""),
+        device_list_reply("USB-A device transport_id:6 model:Authorized_Test_Device\n"),
     ]);
     let snapshot = fixture
         .service
@@ -1443,6 +1662,21 @@ fn missing_batched_metadata_is_reported_as_partial_with_unknown_fields() {
     assert_eq!(app.kind, ApplicationKind::Unknown);
     assert_eq!(app.enabled_state, ApplicationEnabledState::Unknown);
     assert_eq!(app.launcher_visibility, LauncherVisibility::Visible);
+    assert_eq!(inventory.diagnostics.len(), 1);
+    assert_eq!(
+        inventory.diagnostics[0].operation,
+        Some(sairtrace_core::device::DeviceOperationKind::DumpPackages)
+    );
+    assert_eq!(
+        inventory.diagnostics[0].stage,
+        Some(sairtrace_core::device::DeviceOperationStage::InventoryRead)
+    );
+    assert_eq!(inventory.diagnostics[0].exit_code, Some(1));
+    assert_eq!(
+        inventory.diagnostics[0].output_stream,
+        Some(sairtrace_core::device::DeviceOutputStream::Stdout)
+    );
+    assert_eq!(inventory.diagnostics[0].observed_bytes, Some(43));
 }
 
 #[test]
@@ -1564,7 +1798,9 @@ fn apk_metadata_uses_the_selected_device_profile_and_caches_only_session_bound_r
         reply("package:/data/app/~~safe/com.example.tool/base.apk\npackage:/data/app/~~safe/com.example.tool/split_config.en.apk\npackage:/data/app/~~safe/com.example.tool/split_config.arm64_v8a.apk\npackage:/data/app/~~safe/com.example.tool/split_config.xxhd.apk\n"),
         Reply {
             stdout: b"synthetic APK fixture".to_vec(),
+            stderr: Vec::new(),
             success: true,
+            exit_code: Some(0),
         },
         present.clone(),
         version_reply(),
@@ -1713,9 +1949,11 @@ fn apk_metadata_cannot_survive_a_transport_session_change_during_transfer() {
         reply("package:/data/app/~~safe/com.example.tool/base.apk\n"),
         Reply {
             stdout: b"synthetic APK fixture".to_vec(),
+            stderr: Vec::new(),
             success: true,
+            exit_code: Some(0),
         },
-        device_list_reply(""),
+        device_list_reply("USB-A device transport_id:6 model:Authorized_Test_Device\n"),
     ]);
     let fixture = service_with_fake_apk(replies);
     let snapshot = fixture

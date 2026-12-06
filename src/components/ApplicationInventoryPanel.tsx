@@ -15,7 +15,7 @@ import {
   type InstalledApplication,
   type LauncherVisibility,
 } from "../applicationApi";
-import { cancelDeviceOperation, DeviceApiError, toDeviceApiError } from "../deviceApi";
+import { cancelDeviceOperation, DeviceApiError, toDeviceApiError, type DeviceDiagnostic } from "../deviceApi";
 import { OperationErrorPanel } from "./OperationErrorPanel";
 import { StatePanel } from "./StatePanel";
 import { Badge } from "./ui/badge";
@@ -421,7 +421,11 @@ export function ApplicationInventoryPanel({
               Some package details or launcher data could not be read. Fields marked Unknown remain unknown.
               {inventory.issues.includes("packageDetailsUnavailable") ? <span> Package details are unavailable from this Android response.</span> : null}
               {inventory.issues.includes("launcherQueryUnavailable") ? <span> Launcher visibility is unknown because the package-manager query was unavailable.</span> : null}
+              {inventory.issues.includes("installerMetadataUnavailable") ? <span> Installer information is unavailable because this device’s package manager rejected its optional installer query; the package list was retrieved without it.</span> : null}
             </div>
+          ) : null}
+          {mode === "advanced" && (inventory.diagnostics?.length ?? 0) > 0 ? (
+            <InventoryDiagnostics diagnostics={inventory.diagnostics ?? []} />
           ) : null}
           {inventory.issues.includes("packageManagerVisibilityMayBeLimited") ? (
             <p className="inventory-coverage-note" role="note">
@@ -517,6 +521,26 @@ export function ApplicationInventoryPanel({
         <StatePanel kind="empty" title="Inventory has not been loaded" description="Choose Load inventory to read packages for this profile." />
       ) : null}
     </section>
+  );
+}
+
+function InventoryDiagnostics({ diagnostics }: { diagnostics: DeviceDiagnostic[] }) {
+  return (
+    <details className="operation-error-details inventory-notice">
+      <summary>Inventory technical diagnostics ({diagnostics.length})</summary>
+      {diagnostics.map((diagnostic, index) => (
+        <dl key={`${diagnostic.operation}:${diagnostic.code}:${index}`}>
+          <div><dt>Error category</dt><dd><code>{diagnostic.code}</code></dd></div>
+          <div><dt>Operation</dt><dd><code>{diagnostic.operation}</code></dd></div>
+          <div><dt>Stage</dt><dd><code>{diagnostic.stage}</code></dd></div>
+          {diagnostic.technicalDetail ? <div><dt>Technical detail</dt><dd><code>{diagnostic.technicalDetail}</code></dd></div> : null}
+          {diagnostic.exitCode !== undefined ? <div><dt>Process exit status</dt><dd><code>{diagnostic.exitCode}</code></dd></div> : null}
+          {diagnostic.outputStream && diagnostic.observedBytes !== undefined && diagnostic.limitBytes !== undefined ? (
+            <div><dt>Observed / limit</dt><dd><code>{diagnostic.outputStream}: {diagnostic.observedBytes.toLocaleString()} / {diagnostic.limitBytes.toLocaleString()} bytes</code></dd></div>
+          ) : null}
+        </dl>
+      ))}
+    </details>
   );
 }
 

@@ -44,6 +44,7 @@ export type DeviceOperation =
   | "deviceRequest"
   | "listUsers"
   | "listPackages"
+  | "listPackagesWithInstallerMetadata"
   | "dumpPackages"
   | "queryLaunchers"
   | "resolveApkPaths"
@@ -88,6 +89,8 @@ export type DeviceDiagnostic = {
   outputStream?: "stdout" | "stderr";
   observedBytes?: number;
   limitBytes?: number;
+  exitCode?: number;
+  technicalDetail?: "unsupportedDeviceCommand" | "packageManagerException" | "remoteCommandUnavailable" | "nonZeroCommandExit";
 };
 
 export type DeviceErrorContext = Pick<DeviceDiagnostic, "operation" | "stage"> & {
@@ -182,7 +185,7 @@ function structuredErrorPayload(error: unknown): Record<string, unknown> | null 
 
 const knownCodes = new Set([
   "adbNotFound", "invalidAdbExecutable", "adbCommandFailed", "timedOut", "cancelled",
-  "outputLimitExceeded", "malformedResponse", "unsupportedResponseFormat", "tooManyDevices",
+  "outputLimitExceeded", "unsupportedCommand", "malformedResponse", "unsupportedResponseFormat", "tooManyDevices",
   "tooManyUsers", "noSuchDevice", "deviceNotReady", "unsupportedTransport",
   "sessionIdentityUnavailable", "selectionRequired", "selectionExpired", "authorizationRequired",
   "userNotAvailable", "inventoryLimitExceeded", "apkToolsNotFound", "invalidPackageId",
@@ -197,7 +200,7 @@ function isDeviceDiagnostic(value: unknown): value is DeviceDiagnostic {
   const operations = new Set<DeviceOperation>([
     "deviceDiscovery", "deviceMetadata", "profileListing", "inventoryRead",
     "permissionInspection", "apkMetadataExtraction", "threatScan", "deviceRequest",
-    "listUsers", "listPackages", "dumpPackages", "queryLaunchers", "resolveApkPaths", "estimateApkSize",
+    "listUsers", "listPackages", "listPackagesWithInstallerMetadata", "dumpPackages", "queryLaunchers", "resolveApkPaths", "estimateApkSize",
     "readApk", "dumpApplicationPermissions", "readApplicationAppOps", "readSecureSetting",
     "dumpDevicePolicy", "dumpDeviceIdle",
   ]);
@@ -221,10 +224,18 @@ function isDeviceDiagnostic(value: unknown): value is DeviceDiagnostic {
     (diagnostic.observedBytes as number) <= (diagnostic.operation === "estimateApkSize" ? 1024 : 257) * 1024 * 1024 &&
     (diagnostic.limitBytes as number) > 0 &&
     (diagnostic.limitBytes as number) <= 256 * 1024 * 1024;
+  const exitCodeValid = diagnostic.exitCode === undefined ||
+    (Number.isSafeInteger(diagnostic.exitCode) && (diagnostic.exitCode as number) >= -255 && (diagnostic.exitCode as number) <= 255);
+  const technicalDetails = new Set([
+    "unsupportedDeviceCommand", "packageManagerException", "remoteCommandUnavailable", "nonZeroCommandExit",
+  ]);
+  const technicalDetailValid = diagnostic.technicalDetail === undefined ||
+    (typeof diagnostic.technicalDetail === "string" && technicalDetails.has(diagnostic.technicalDetail));
   return typeof diagnostic.code === "string" && knownCodes.has(diagnostic.code) &&
     operation !== null && typeof diagnostic.stage === "string" && stages.has(diagnostic.stage as DeviceOperationStage) &&
     typeof diagnostic.retryAdvice === "string" && retry.has(diagnostic.retryAdvice as RetryAdvice) &&
-    typeof diagnostic.partialResultsAvailable === "boolean" && (outputPresent || outputValid);
+    typeof diagnostic.partialResultsAvailable === "boolean" && (outputPresent || outputValid) &&
+    exitCodeValid && technicalDetailValid;
 }
 
 function fallbackDiagnostic(code: string, context: DeviceErrorContext): DeviceDiagnostic {
@@ -244,7 +255,7 @@ function retryAdvice(code: string): RetryAdvice {
   if (code === "userNotAvailable" || code === "applicationInventoryStale") return "afterRefresh";
   if (code === "timedOut" || code === "outputLimitExceeded" || code === "malformedResponse" || code === "unsupportedResponseFormat" || code === "apkLimitExceeded" || code === "apkMalformed" || code === "buildToolFailed") return "notRecommended";
   if (code === "busy") return "whenIdle";
-  if (code === "adbCommandFailed") return "afterReconnect";
+  if (code === "adbCommandFailed" || code === "unsupportedCommand") return "afterRefresh";
   return "unknown";
 }
 
@@ -253,6 +264,7 @@ function safeMessage(code: string): string {
     adbNotFound: "Android SDK Platform-Tools were not found. Install them using Android Studio SDK Manager, then retry.",
     invalidAdbExecutable: "The discovered ADB executable failed validation. Check the Android SDK Platform-Tools installation.",
     adbCommandFailed: "Android did not complete this read-only operation. Review its stage and diagnostic details before retrying.",
+    unsupportedCommand: "This Android version does not support the requested command. Any independently retrieved information remains available.",
     timedOut: "The operation exceeded its time limit. Other completed sections remain available where shown.",
     cancelled: "The operation was cancelled. Completed sections remain available where shown.",
     outputLimitExceeded: "This response exceeded a safety limit. The affected details are unavailable; independently completed sections remain available.",

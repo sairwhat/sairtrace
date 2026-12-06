@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { DeviceDiagnostic } from "./deviceApi";
 
 export type Observation<T> =
   | { state: "available"; value: T }
@@ -49,8 +50,10 @@ export type ApplicationInventory = {
   issues: Array<
     | "packageDetailsUnavailable"
     | "launcherQueryUnavailable"
+    | "installerMetadataUnavailable"
     | "packageManagerVisibilityMayBeLimited"
   >;
+  diagnostics: DeviceDiagnostic[];
 };
 
 export type ApplicationLabelState =

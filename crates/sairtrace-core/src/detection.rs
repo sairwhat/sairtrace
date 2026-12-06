@@ -2687,6 +2687,7 @@ mod tests {
                     applications,
                     completeness: crate::application::InventoryCompleteness::Complete,
                     issues: vec![],
+                    diagnostics: vec![],
                 },
                 inventory_reads: Mutex::new(0),
                 permission_calls: Mutex::new(0),

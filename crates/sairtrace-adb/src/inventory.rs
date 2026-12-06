@@ -521,6 +521,28 @@ mod tests {
     }
 
     #[test]
+    fn preserves_mixed_case_oem_package_ids_across_inventory_parsers() {
+        let package_id = "com.huawei.localBackup";
+        let rows = parse_package_list(
+            b"package:com.huawei.localBackup versionCode:1 uid:10001\npackage:com.huawei.android.FloatTasks versionCode:2 uid:10002\n",
+        )
+        .expect("valid mixed-case Android package IDs");
+        assert_eq!(rows[0].package_id, "com.huawei.android.FloatTasks");
+        assert_eq!(rows[1].package_id, package_id);
+
+        let dump = parse_package_dump(
+            b"Packages:\n  Package [com.huawei.localBackup] (abc):\n    versionName=1.0\n    flags=[ HAS_CODE ]\n    User 0: installed=true enabled=1\n",
+            AndroidUserId::from_raw(0),
+        )
+        .expect("valid OEM package dump");
+        assert!(dump.contains_key(package_id));
+
+        let launchers = parse_launcher_packages(b"com.huawei.localBackup/.MainActivity\n")
+            .expect("valid OEM launcher component");
+        assert!(launchers.contains(package_id));
+    }
+
+    #[test]
     fn malformed_package_output_is_not_reported_as_an_empty_inventory() {
         assert_eq!(
             parse_package_list(b"ADB failed to list packages\n")

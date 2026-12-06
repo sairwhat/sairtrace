@@ -91,6 +91,7 @@ pub struct InstalledApplication {
 pub enum InventoryIssue {
     PackageDetailsUnavailable,
     LauncherQueryUnavailable,
+    InstallerMetadataUnavailable,
     PackageManagerVisibilityMayBeLimited,
 }
 
@@ -108,6 +109,8 @@ pub struct ApplicationInventory {
     pub applications: Vec<InstalledApplication>,
     pub completeness: InventoryCompleteness,
     pub issues: Vec<InventoryIssue>,
+    /// Sanitized command outcomes for optional inventory sections.
+    pub diagnostics: Vec<DeviceError>,
 }
 
 pub trait ApplicationInventoryService: Send + Sync {

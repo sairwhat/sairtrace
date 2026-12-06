@@ -46,6 +46,7 @@ function singleApplicationInventory(packageId = "com.example.permissions", sessi
     user: { id: 0, kind: "primary" },
     completeness: "complete" as const,
     issues: [],
+    diagnostics: [],
     applications: [{
       packageId,
       versionName: { state: "available", value: "1.0" },
@@ -181,6 +182,38 @@ await user.click(await screen.findByRole("option", { name: /Primary profile/ }))
 
     view.rerender(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="simple" />);
     expect(screen.getByRole("alert").textContent).not.toContain("readApk");
+  });
+
+  it("keeps the Huawei package list and explains unavailable installer metadata", async () => {
+    const user = userEvent.setup();
+    readApplicationInventory.mockResolvedValue({
+      ...singleApplicationInventory("com.huawei.localBackup"),
+      completeness: "partial",
+      issues: ["installerMetadataUnavailable"],
+      diagnostics: [{
+        code: "adbCommandFailed",
+        operation: "listPackagesWithInstallerMetadata",
+        stage: "inventoryRead",
+        retryAdvice: "afterRefresh",
+        partialResultsAvailable: true,
+        outputStream: "stderr",
+        observedBytes: 1257,
+        limitBytes: 4 * 1024 * 1024,
+        exitCode: 255,
+        technicalDetail: "packageManagerException",
+      }],
+    });
+    render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
+
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+    await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
+    await user.click(screen.getByRole("button", { name: "Load inventory" }));
+
+    expect(await screen.findByRole("button", { name: /com\.huawei\.localBackup/ })).toBeTruthy();
+    expect(screen.getByText(/installer information is unavailable/i)).toBeTruthy();
+    await user.click(screen.getByText("Inventory technical diagnostics (1)"));
+    expect(screen.getByText("packageManagerException")).toBeTruthy();
+    expect(screen.getByText(/1,257 \/ 4,194,304 bytes/)).toBeTruthy();
   });
 
   it("keeps successful APK details when bounded icon extraction is unavailable", async () => {

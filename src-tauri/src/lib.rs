@@ -816,6 +816,7 @@ fn device_error_code_name(code: DeviceErrorCode) -> &'static str {
         DeviceErrorCode::TimedOut => "timedOut",
         DeviceErrorCode::Cancelled => "cancelled",
         DeviceErrorCode::OutputLimitExceeded => "outputLimitExceeded",
+        DeviceErrorCode::UnsupportedCommand => "unsupportedCommand",
         DeviceErrorCode::MalformedResponse => "malformedResponse",
         DeviceErrorCode::UnsupportedResponseFormat => "unsupportedResponseFormat",
         DeviceErrorCode::TooManyDevices => "tooManyDevices",
@@ -865,6 +866,10 @@ struct DeviceDiagnosticDto {
     observed_bytes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    technical_detail: Option<&'static str>,
 }
 
 impl DeviceDiagnosticDto {
@@ -889,6 +894,21 @@ impl DeviceDiagnosticDto {
             }),
             observed_bytes: error.observed_bytes,
             limit_bytes: error.limit_bytes,
+            exit_code: error.exit_code,
+            technical_detail: error.technical_detail.map(|detail| match detail {
+                sairtrace_core::device::DeviceDiagnosticDetail::UnsupportedDeviceCommand => {
+                    "unsupportedDeviceCommand"
+                }
+                sairtrace_core::device::DeviceDiagnosticDetail::PackageManagerException => {
+                    "packageManagerException"
+                }
+                sairtrace_core::device::DeviceDiagnosticDetail::RemoteCommandUnavailable => {
+                    "remoteCommandUnavailable"
+                }
+                sairtrace_core::device::DeviceDiagnosticDetail::NonZeroCommandExit => {
+                    "nonZeroCommandExit"
+                }
+            }),
         }
     }
 }
@@ -911,6 +931,8 @@ impl UiError {
                 output_stream: None,
                 observed_bytes: None,
                 limit_bytes: None,
+                exit_code: None,
+                technical_detail: None,
             })),
         }
     }
@@ -928,6 +950,8 @@ impl UiError {
                 output_stream: None,
                 observed_bytes: None,
                 limit_bytes: None,
+                exit_code: None,
+                technical_detail: None,
             })),
         }
     }
@@ -993,7 +1017,7 @@ fn retry_advice(code: DeviceErrorCode) -> &'static str {
             "afterRefresh"
         }
         DeviceErrorCode::Busy => "whenIdle",
-        DeviceErrorCode::AdbCommandFailed => "afterReconnect",
+        DeviceErrorCode::AdbCommandFailed | DeviceErrorCode::UnsupportedCommand => "afterRefresh",
         DeviceErrorCode::TimedOut
         | DeviceErrorCode::OutputLimitExceeded
         | DeviceErrorCode::MalformedResponse
@@ -1009,6 +1033,9 @@ fn operation_label(operation: DeviceOperationKind) -> &'static str {
     match operation {
         DeviceOperationKind::ListUsers => "listUsers",
         DeviceOperationKind::ListPackages => "listPackages",
+        DeviceOperationKind::ListPackagesWithInstallerMetadata => {
+            "listPackagesWithInstallerMetadata"
+        }
         DeviceOperationKind::DumpPackages => "dumpPackages",
         DeviceOperationKind::QueryLaunchers => "queryLaunchers",
         DeviceOperationKind::ResolveApkPaths => "resolveApkPaths",
@@ -1195,6 +1222,7 @@ struct ApplicationInventoryDto {
     applications: Vec<InstalledApplicationDto>,
     completeness: &'static str,
     issues: Vec<&'static str>,
+    diagnostics: Vec<DeviceDiagnosticDto>,
 }
 
 #[derive(Serialize)]
@@ -1356,9 +1384,22 @@ impl From<ApplicationInventory> for ApplicationInventoryDto {
                 .map(|issue| match issue {
                     InventoryIssue::PackageDetailsUnavailable => "packageDetailsUnavailable",
                     InventoryIssue::LauncherQueryUnavailable => "launcherQueryUnavailable",
+                    InventoryIssue::InstallerMetadataUnavailable => "installerMetadataUnavailable",
                     InventoryIssue::PackageManagerVisibilityMayBeLimited => {
                         "packageManagerVisibilityMayBeLimited"
                     }
+                })
+                .collect(),
+            diagnostics: inventory
+                .diagnostics
+                .into_iter()
+                .map(|error| {
+                    DeviceDiagnosticDto::from_device_error(
+                        error,
+                        "inventoryRead",
+                        DeviceOperationStage::InventoryRead,
+                        true,
+                    )
                 })
                 .collect(),
         }

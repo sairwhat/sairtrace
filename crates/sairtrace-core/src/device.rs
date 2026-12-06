@@ -185,6 +185,7 @@ pub enum DeviceErrorCode {
     TimedOut,
     Cancelled,
     OutputLimitExceeded,
+    UnsupportedCommand,
     MalformedResponse,
     UnsupportedResponseFormat,
     TooManyDevices,
@@ -216,6 +217,7 @@ pub enum DeviceErrorCode {
 pub enum DeviceOperationKind {
     ListUsers,
     ListPackages,
+    ListPackagesWithInstallerMetadata,
     DumpPackages,
     QueryLaunchers,
     ResolveApkPaths,
@@ -232,6 +234,16 @@ pub enum DeviceOperationKind {
 pub enum DeviceOutputStream {
     Stdout,
     Stderr,
+}
+
+/// Sanitized explanation categories derived from bounded command output.
+/// Raw device text is never retained in `DeviceError` or returned over IPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceDiagnosticDetail {
+    UnsupportedDeviceCommand,
+    PackageManagerException,
+    RemoteCommandUnavailable,
+    NonZeroCommandExit,
 }
 
 /// The typed part of a request pipeline where a device error surfaced.
@@ -260,6 +272,10 @@ pub struct DeviceError {
     pub observed_bytes: Option<usize>,
     pub limit_bytes: Option<usize>,
     pub output_stream: Option<DeviceOutputStream>,
+    /// Exit status from a completed child process, when available.
+    pub exit_code: Option<i32>,
+    /// A fixed, sanitized category; never raw Android output.
+    pub technical_detail: Option<DeviceDiagnosticDetail>,
     /// APK bytes streamed during a metadata request when the adapter can report them.
     pub transfer_bytes: Option<usize>,
     /// Largest short-lived staged APK size when the adapter can report it.
@@ -275,6 +291,8 @@ impl DeviceError {
             observed_bytes: None,
             limit_bytes: None,
             output_stream: None,
+            exit_code: None,
+            technical_detail: None,
             transfer_bytes: None,
             peak_staging_bytes: None,
         }
@@ -304,6 +322,16 @@ impl DeviceError {
         self
     }
 
+    pub const fn with_exit_code(mut self, exit_code: i32) -> Self {
+        self.exit_code = Some(exit_code);
+        self
+    }
+
+    pub const fn with_technical_detail(mut self, detail: DeviceDiagnosticDetail) -> Self {
+        self.technical_detail = Some(detail);
+        self
+    }
+
     pub const fn with_transfer_details(
         mut self,
         transfer_bytes: usize,
@@ -323,12 +351,15 @@ impl DeviceError {
                 "The discovered ADB executable did not pass validation. Check the SDK Platform-Tools installation."
             }
             DeviceErrorCode::AdbCommandFailed => {
-                "Android did not complete this read-only request. Check the operation details before deciding whether to retry."
+                "Android could not complete this read-only request. SairTrace keeps the device selected unless a separate session check confirms a connection change. Review the operation details before retrying."
             }
             DeviceErrorCode::TimedOut => "ADB did not respond before the request timed out.",
             DeviceErrorCode::Cancelled => "The ADB request was cancelled.",
             DeviceErrorCode::OutputLimitExceeded => {
                 "The response exceeded SairTrace's output limit. This section is unavailable or partial; independently successful details remain available."
+            }
+            DeviceErrorCode::UnsupportedCommand => {
+                "This Android version or vendor does not support an optional package-manager command. Available inventory data remains usable."
             }
             DeviceErrorCode::MalformedResponse => {
                 "Android returned data SairTrace could not parse. Affected details remain unknown; no permission denial or missing resource is inferred."

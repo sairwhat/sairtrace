@@ -23,5 +23,6 @@ Status: Accepted direction = explicitly agreed high-level choice; Proposed = det
 | [0017](0017-phase-six-c-frontend-presentation.md) | Desktop workspace presentation, source-owned Radix primitives, and isolated synthetic preview | Visual direction accepted as baseline (2026-12-06); Phase 6D refinements and Phase 6 acceptance pending |
 | [0018](0018-phase-six-c-evidence-collection-feasibility.md) | Evidence-collection options and proposed hybrid companion/ADB direction | Proposed for owner review; no architecture replacement authorized |
 | [0019](0019-phase-six-d-apk-preflight-fairness.md) | Read-only APK size preflight and fixed per-candidate scan transfer shares | Implemented under authorized Phase 6D; proposed for owner review; existing scan limits unchanged |
+| [0020](0020-android-package-inventory-fallback.md) | Android 10 installer-attribution fallback and device-session failure reconciliation | Implemented under authorized Phase 6D stabilization; owner review and Phase 6 acceptance pending |
 
 New ADRs should record context, alternatives, decision, consequences, status and approval reference. Do not silently rewrite accepted decisions; supersede when needed.

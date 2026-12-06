@@ -11,13 +11,15 @@ use std::{
 use sairtrace_core::application::{
     AndroidUser, AndroidUserId, ApplicationApkMetadata, ApplicationIconMetadata,
     ApplicationIconState, ApplicationInventory, ApplicationInventoryService,
-    ApplicationMetadataService, ApplicationUsersSnapshot, LocalizedApplicationLabel, Observation,
+    ApplicationMetadataService, ApplicationUsersSnapshot, InventoryCompleteness, InventoryIssue,
+    LocalizedApplicationLabel, Observation,
 };
 use sairtrace_core::detection::ScanDataSource;
 use sairtrace_core::device::{
-    AdbToolStatus, CancellationToken, DeviceError, DeviceErrorCode, DeviceId, DeviceMetadata,
-    DeviceOperationKind, DeviceOutputStream, DeviceService, DeviceSession, DeviceSnapshot,
-    DeviceState, DeviceSummary, DeviceTransport, MetadataField, MetadataUnavailableReason,
+    AdbToolStatus, CancellationToken, DeviceDiagnosticDetail, DeviceError, DeviceErrorCode,
+    DeviceId, DeviceMetadata, DeviceOperationKind, DeviceOperationStage, DeviceOutputStream,
+    DeviceService, DeviceSession, DeviceSnapshot, DeviceState, DeviceSummary, DeviceTransport,
+    MetadataField, MetadataUnavailableReason,
 };
 use sairtrace_core::permission::{
     AppOpsMode, ApplicationAppOp, ApplicationPermission, ApplicationPermissionReport,
@@ -39,7 +41,9 @@ use crate::{
         parse_device_admin_components, parse_device_idle_exemptions, parse_enabled_components,
         parse_package_permissions,
     },
-    process::{AdbOperation, ProcessExecutor, SecureSettingKey, SystemProcessExecutor},
+    process::{
+        AdbOperation, ProcessExecutor, ProcessOutput, SecureSettingKey, SystemProcessExecutor,
+    },
 };
 
 use sairtrace_apk::{ApkAnalysis, ApkAnalyzer, StagedApk};
@@ -72,6 +76,109 @@ fn cancellation_error(cancellation: &CancellationToken) -> DeviceError {
     } else {
         DeviceErrorCode::Cancelled
     })
+}
+
+fn invalidates_device_session(code: DeviceErrorCode) -> bool {
+    matches!(
+        code,
+        DeviceErrorCode::NoSuchDevice
+            | DeviceErrorCode::DeviceNotReady
+            | DeviceErrorCode::UnsupportedTransport
+            | DeviceErrorCode::SessionIdentityUnavailable
+            | DeviceErrorCode::SelectionExpired
+            | DeviceErrorCode::AuthorizationRequired
+    )
+}
+
+fn command_failure_error(
+    output: &ProcessOutput,
+    operation: DeviceOperationKind,
+    stage: DeviceOperationStage,
+    stdout_limit: usize,
+    stderr_limit: usize,
+) -> DeviceError {
+    let detail = classify_command_failure(output);
+    let code = if detail == DeviceDiagnosticDetail::UnsupportedDeviceCommand {
+        DeviceErrorCode::UnsupportedCommand
+    } else {
+        DeviceErrorCode::AdbCommandFailed
+    };
+    let (observed, limit, stream) = if output.stderr.is_empty() {
+        (
+            output.stdout.len(),
+            stdout_limit,
+            DeviceOutputStream::Stdout,
+        )
+    } else {
+        (
+            output.stderr.len(),
+            stderr_limit,
+            DeviceOutputStream::Stderr,
+        )
+    };
+    let error = DeviceError::new(code)
+        .with_stage(stage)
+        .with_technical_detail(detail)
+        .with_output_details(operation, observed, limit, stream);
+    match output.exit_code {
+        Some(exit_code) => error.with_exit_code(exit_code),
+        None => error,
+    }
+}
+
+fn classify_command_failure(output: &ProcessOutput) -> DeviceDiagnosticDetail {
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    let stdout = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    let diagnostic = format!("{stderr}\n{stdout}");
+    if diagnostic.contains("exception occurred while executing")
+        || diagnostic.contains("java.lang.")
+    {
+        DeviceDiagnosticDetail::PackageManagerException
+    } else if [
+        "unknown command",
+        "unknown option",
+        "unknown subcommand",
+        "unsupported command",
+        "no such command",
+        "command not found",
+    ]
+    .iter()
+    .any(|marker| diagnostic.contains(marker))
+    {
+        DeviceDiagnosticDetail::UnsupportedDeviceCommand
+    } else {
+        DeviceDiagnosticDetail::NonZeroCommandExit
+    }
+}
+
+#[cfg(test)]
+mod command_failure_tests {
+    use super::*;
+
+    fn output(stderr: &[u8]) -> ProcessOutput {
+        ProcessOutput {
+            stdout: Vec::new(),
+            stderr: stderr.to_vec(),
+            success: false,
+            exit_code: Some(1),
+        }
+    }
+
+    #[test]
+    fn classifies_explicit_unknown_command_as_unsupported() {
+        assert_eq!(
+            classify_command_failure(&output(b"Error: unknown command")),
+            DeviceDiagnosticDetail::UnsupportedDeviceCommand
+        );
+    }
+
+    #[test]
+    fn generic_missing_package_text_is_not_an_unsupported_command() {
+        assert_eq!(
+            classify_command_failure(&output(b"Unknown package: com.vendor.missing")),
+            DeviceDiagnosticDetail::NonZeroCommandExit
+        );
+    }
 }
 
 fn next_apk_transfer_total(
@@ -122,6 +229,7 @@ pub struct AdbDeviceService {
     selection_gate: Mutex<()>,
     catalog: Mutex<CatalogState>,
     inventory_snapshots: Mutex<HashMap<InventorySnapshotKey, HashMap<String, PackageIdentity>>>,
+    installer_list_unsupported: Mutex<HashMap<(u64, u64), DeviceError>>,
     metadata_cache: Mutex<HashMap<MetadataCacheKey, CachedMetadata>>,
     permission_context_cache: Mutex<Option<CachedPermissionContext>>,
     apk_analyzer: Arc<dyn ApkInspector>,
@@ -239,6 +347,7 @@ impl AdbDeviceService {
             selection_gate: Mutex::new(()),
             catalog: Mutex::new(CatalogState::default()),
             inventory_snapshots: Mutex::new(HashMap::new()),
+            installer_list_unsupported: Mutex::new(HashMap::new()),
             metadata_cache: Mutex::new(HashMap::new()),
             permission_context_cache: Mutex::new(None),
             apk_analyzer,
@@ -398,15 +507,6 @@ impl AdbDeviceService {
         Ok(DeviceId::from_raw(value))
     }
 
-    fn invalidate_catalog(&self) {
-        if let Ok(mut catalog) = self.catalog.lock() {
-            catalog.devices.clear();
-            catalog.selected = None;
-            catalog.revision = catalog.revision.saturating_add(1);
-        }
-        self.clear_session_bound_caches();
-    }
-
     fn invalidate_selection(&self) {
         if let Ok(mut catalog) = self.catalog.lock() {
             catalog.selected = None;
@@ -423,6 +523,64 @@ impl AdbDeviceService {
         }
         if let Ok(mut cache) = self.permission_context_cache.lock() {
             *cache = None;
+        }
+        if let Ok(mut cache) = self.installer_list_unsupported.lock() {
+            cache.clear();
+        }
+    }
+
+    fn installer_listing_failure(
+        &self,
+        session: &DeviceSession,
+    ) -> Result<Option<DeviceError>, DeviceError> {
+        self.installer_list_unsupported
+            .lock()
+            .map(|cache| {
+                cache
+                    .get(&(session.device_id.raw(), session.revision))
+                    .copied()
+            })
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))
+    }
+
+    fn remember_installer_listing_unsupported(
+        &self,
+        session: &DeviceSession,
+        error: DeviceError,
+    ) -> Result<(), DeviceError> {
+        self.installer_list_unsupported
+            .lock()
+            .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
+            .insert((session.device_id.raw(), session.revision), error);
+        Ok(())
+    }
+
+    /// Keep a selected session after an ordinary read failure unless an
+    /// independent, freshly pinned ADB device-list check proves that it changed.
+    fn reconcile_selection_after_error(&self, error: DeviceError) -> DeviceError {
+        if invalidates_device_session(error.code) {
+            self.invalidate_selection();
+            return error;
+        }
+        if matches!(
+            error.code,
+            DeviceErrorCode::Cancelled
+                | DeviceErrorCode::TimedOut
+                | DeviceErrorCode::Busy
+                | DeviceErrorCode::SelectionRequired
+                | DeviceErrorCode::UserNotAvailable
+        ) {
+            return error;
+        }
+
+        let validation = CancellationToken::new().with_timeout(Duration::from_secs(9));
+        match self.selected_inventory_target(&validation) {
+            Ok(_) => error,
+            Err(session_error) if invalidates_device_session(session_error.code) => {
+                self.invalidate_selection();
+                session_error
+            }
+            Err(_) => error,
         }
     }
 
@@ -513,10 +671,10 @@ impl DeviceService for AdbDeviceService {
         let result = self.refresh_inner(cancellation);
         match result {
             Ok((tool, devices)) => self.update_catalog(tool, devices),
-            Err(error) => {
-                self.invalidate_catalog();
-                Err(error)
-            }
+            // A failed host refresh does not prove that the remembered device
+            // disappeared. A successful device-list response updates the
+            // catalog and invalidates changed sessions in `update_catalog`.
+            Err(error) => Err(error),
         }
     }
 
@@ -623,10 +781,7 @@ impl DeviceService for AdbDeviceService {
 
         let result =
             self.read_selected_metadata_inner(&session, &serial, &transport_id, cancellation);
-        if result.is_err() {
-            self.invalidate_selection();
-        }
-        result
+        result.map_err(|error| self.reconcile_selection_after_error(error))
     }
 }
 
@@ -639,20 +794,13 @@ impl AdbDeviceService {
         cancellation: &CancellationToken,
     ) -> Result<DeviceMetadata, DeviceError> {
         let (executable, _) = self.validate_tool(cancellation)?;
-        let current_devices = self.read_device_list(&executable.path, cancellation)?;
-        let current = current_devices
-            .iter()
-            .find(|device| device.serial == *serial)
-            .ok_or_else(|| DeviceError::new(DeviceErrorCode::SelectionExpired))?;
-        if current.state != DeviceState::Ready
-            || !matches!(
-                current.transport,
-                DeviceTransport::Usb | DeviceTransport::Emulator
-            )
-            || current.transport_id.as_ref() != Some(transport_id)
-        {
-            return Err(DeviceError::new(DeviceErrorCode::SelectionExpired));
-        }
+        self.verify_inventory_session(
+            &executable.path,
+            session,
+            serial,
+            transport_id,
+            cancellation,
+        )?;
 
         let mut fields = Vec::with_capacity(METADATA_PROPERTIES.len());
         for (property, key) in METADATA_PROPERTIES {
@@ -672,22 +820,13 @@ impl AdbDeviceService {
             ));
         }
 
-        let final_devices = self.read_device_list(&executable.path, cancellation)?;
-        if !final_devices.iter().any(|device| {
-            device.serial == *serial
-                && device.state == DeviceState::Ready
-                && device.transport_id.as_ref() == Some(transport_id)
-                && matches!(
-                    device.transport,
-                    DeviceTransport::Usb | DeviceTransport::Emulator
-                )
-        }) {
-            return Err(DeviceError::new(DeviceErrorCode::SelectionExpired));
-        }
-
-        if session.revision != self.current_revision()? || !self.session_is_current(session)? {
-            return Err(DeviceError::new(DeviceErrorCode::SelectionExpired));
-        }
+        self.verify_inventory_session(
+            &executable.path,
+            session,
+            serial,
+            transport_id,
+            cancellation,
+        )?;
         Ok(DeviceMetadata {
             manufacturer: take_metadata(&mut fields, MetadataKey::Manufacturer)?,
             model: take_metadata(&mut fields, MetadataKey::Model)?,
@@ -736,8 +875,11 @@ impl AdbDeviceService {
                 .selected
                 .as_ref()
                 .ok_or_else(|| DeviceError::new(DeviceErrorCode::SelectionRequired))?;
-            if session.revision != catalog.revision || !session.operator_authorized() {
+            if session.revision != catalog.revision {
                 return Err(DeviceError::new(DeviceErrorCode::SelectionExpired));
+            }
+            if !session.operator_authorized() {
+                return Err(DeviceError::new(DeviceErrorCode::AuthorizationRequired));
             }
             let device = catalog
                 .devices
@@ -781,16 +923,30 @@ impl AdbDeviceService {
             return Err(cancellation_error(cancellation));
         }
         let current_devices = self.read_device_list(executable, cancellation)?;
-        let still_connected = current_devices.iter().any(|device| {
-            device.serial == *serial
-                && device.state == DeviceState::Ready
-                && matches!(
-                    device.transport,
-                    DeviceTransport::Usb | DeviceTransport::Emulator
-                )
-                && device.transport_id.as_ref() == Some(transport_id)
-        });
-        if !still_connected
+        let Some(current) = current_devices
+            .iter()
+            .find(|device| device.serial == *serial)
+        else {
+            return Err(DeviceError::new(DeviceErrorCode::NoSuchDevice));
+        };
+        if current.state == DeviceState::Unauthorized {
+            return Err(DeviceError::new(DeviceErrorCode::AuthorizationRequired));
+        }
+        if current.state != DeviceState::Ready {
+            return Err(DeviceError::new(DeviceErrorCode::DeviceNotReady));
+        }
+        if !matches!(
+            current.transport,
+            DeviceTransport::Usb | DeviceTransport::Emulator
+        ) {
+            return Err(DeviceError::new(DeviceErrorCode::UnsupportedTransport));
+        }
+        if current.transport_id.is_none() {
+            return Err(DeviceError::new(
+                DeviceErrorCode::SessionIdentityUnavailable,
+            ));
+        }
+        if current.transport_id.as_ref() != Some(transport_id)
             || session.revision != self.current_revision()?
             || !self.session_is_current(session)?
         {
@@ -812,15 +968,23 @@ impl AdbDeviceService {
         };
         let output = self.executor.run(executable, operation, cancellation)?;
         if !output.success {
-            return Err(DeviceError::new(DeviceErrorCode::AdbCommandFailed));
+            return Err(command_failure_error(
+                &output,
+                DeviceOperationKind::ListUsers,
+                DeviceOperationStage::ProfileListing,
+                operation.max_output_bytes(),
+                operation.max_stderr_bytes(),
+            ));
         }
         parse_users(&output.stdout).map_err(|error| {
-            error.with_output_details(
-                DeviceOperationKind::ListUsers,
-                output.stdout.len(),
-                operation.max_output_bytes(),
-                DeviceOutputStream::Stdout,
-            )
+            error
+                .with_output_details(
+                    DeviceOperationKind::ListUsers,
+                    output.stdout.len(),
+                    operation.max_output_bytes(),
+                    DeviceOutputStream::Stdout,
+                )
+                .with_stage(DeviceOperationStage::ProfileListing)
         })
     }
 
@@ -838,52 +1002,172 @@ impl AdbDeviceService {
             .find(|user| user.id == user_id)
             .ok_or_else(|| DeviceError::new(DeviceErrorCode::UserNotAvailable))?;
 
-        let package_operation = AdbOperation::ListPackages {
+        let cached_installer_failure = self.installer_listing_failure(&session)?;
+        let mut inventory_diagnostics = Vec::new();
+        let (mut packages, installer_metadata_unavailable) =
+            if let Some(failure) = cached_installer_failure {
+                let package_operation = AdbOperation::ListPackages {
+                    serial: serial.as_str(),
+                    transport_id: transport_id.as_str(),
+                    user_id: user_id.raw(),
+                    include_installer: false,
+                };
+                let output =
+                    self.executor
+                        .run(&executable.path, package_operation, cancellation)?;
+                if !output.success {
+                    return Err(command_failure_error(
+                        &output,
+                        DeviceOperationKind::ListPackages,
+                        DeviceOperationStage::InventoryRead,
+                        package_operation.max_output_bytes(),
+                        package_operation.max_stderr_bytes(),
+                    ));
+                }
+                let packages = parse_package_list(&output.stdout).map_err(|error| {
+                    error
+                        .with_output_details(
+                            DeviceOperationKind::ListPackages,
+                            output.stdout.len(),
+                            package_operation.max_output_bytes(),
+                            DeviceOutputStream::Stdout,
+                        )
+                        .with_stage(DeviceOperationStage::InventoryRead)
+                })?;
+                inventory_diagnostics.push(failure);
+                (packages, true)
+            } else {
+                let package_operation = AdbOperation::ListPackages {
+                    serial: serial.as_str(),
+                    transport_id: transport_id.as_str(),
+                    user_id: user_id.raw(),
+                    include_installer: true,
+                };
+                let output =
+                    self.executor
+                        .run(&executable.path, package_operation, cancellation)?;
+                if output.success {
+                    let packages = parse_package_list(&output.stdout).map_err(|error| {
+                        error
+                            .with_output_details(
+                                DeviceOperationKind::ListPackagesWithInstallerMetadata,
+                                output.stdout.len(),
+                                package_operation.max_output_bytes(),
+                                DeviceOutputStream::Stdout,
+                            )
+                            .with_stage(DeviceOperationStage::InventoryRead)
+                    })?;
+                    (packages, false)
+                } else {
+                    let failure = command_failure_error(
+                        &output,
+                        DeviceOperationKind::ListPackagesWithInstallerMetadata,
+                        DeviceOperationStage::InventoryRead,
+                        package_operation.max_output_bytes(),
+                        package_operation.max_stderr_bytes(),
+                    );
+                    if !matches!(
+                        failure.technical_detail,
+                        Some(
+                            DeviceDiagnosticDetail::PackageManagerException
+                                | DeviceDiagnosticDetail::UnsupportedDeviceCommand
+                        )
+                    ) {
+                        return Err(failure);
+                    }
+
+                    // A PackageManager shell exception can be caused by optional
+                    // installer attribution on older/OEM builds. Confirm the same
+                    // selected transport before attempting the narrower query.
+                    self.verify_inventory_session(
+                        &executable.path,
+                        &session,
+                        &serial,
+                        &transport_id,
+                        cancellation,
+                    )?;
+
+                    let fallback_operation = AdbOperation::ListPackages {
+                        serial: serial.as_str(),
+                        transport_id: transport_id.as_str(),
+                        user_id: user_id.raw(),
+                        include_installer: false,
+                    };
+                    let fallback =
+                        self.executor
+                            .run(&executable.path, fallback_operation, cancellation)?;
+                    if !fallback.success {
+                        return Err(command_failure_error(
+                            &fallback,
+                            DeviceOperationKind::ListPackages,
+                            DeviceOperationStage::InventoryRead,
+                            fallback_operation.max_output_bytes(),
+                            fallback_operation.max_stderr_bytes(),
+                        ));
+                    }
+                    let packages = parse_package_list(&fallback.stdout).map_err(|error| {
+                        error
+                            .with_output_details(
+                                DeviceOperationKind::ListPackages,
+                                fallback.stdout.len(),
+                                fallback_operation.max_output_bytes(),
+                                DeviceOutputStream::Stdout,
+                            )
+                            .with_stage(DeviceOperationStage::InventoryRead)
+                    })?;
+                    self.remember_installer_listing_unsupported(&session, failure)?;
+                    inventory_diagnostics.push(failure);
+                    (packages, true)
+                }
+            };
+        if installer_metadata_unavailable {
+            for package in &mut packages {
+                package.installer_package = Observation::Unavailable;
+            }
+        }
+
+        let detail_operation = AdbOperation::DumpPackages {
+            serial: serial.as_str(),
+            transport_id: transport_id.as_str(),
+        };
+        let (details, detail_diagnostic) = parse_optional_output(
+            self.executor
+                .run(&executable.path, detail_operation, cancellation),
+            parse_package_dump,
+            user_id,
+            cancellation,
+            OptionalOutputContext {
+                operation: DeviceOperationKind::DumpPackages,
+                stage: DeviceOperationStage::InventoryRead,
+                stdout_limit: detail_operation.max_output_bytes(),
+                stderr_limit: detail_operation.max_stderr_bytes(),
+            },
+        )?;
+        if let Some(diagnostic) = detail_diagnostic {
+            inventory_diagnostics.push(diagnostic);
+        }
+
+        let launcher_operation = AdbOperation::QueryLaunchers {
             serial: serial.as_str(),
             transport_id: transport_id.as_str(),
             user_id: user_id.raw(),
         };
-        let package_output =
+        let (launchers, launcher_diagnostic) = parse_optional_output(
             self.executor
-                .run(&executable.path, package_operation, cancellation)?;
-        if !package_output.success {
-            return Err(DeviceError::new(DeviceErrorCode::AdbCommandFailed));
-        }
-        let packages = parse_package_list(&package_output.stdout).map_err(|error| {
-            error.with_output_details(
-                DeviceOperationKind::ListPackages,
-                package_output.stdout.len(),
-                package_operation.max_output_bytes(),
-                DeviceOutputStream::Stdout,
-            )
-        })?;
-
-        let detail_output = self.executor.run(
-            &executable.path,
-            AdbOperation::DumpPackages {
-                serial: serial.as_str(),
-                transport_id: transport_id.as_str(),
-            },
-            cancellation,
-        );
-        let details =
-            parse_optional_output(detail_output, parse_package_dump, user_id, cancellation)?;
-
-        let launcher_output = self.executor.run(
-            &executable.path,
-            AdbOperation::QueryLaunchers {
-                serial: serial.as_str(),
-                transport_id: transport_id.as_str(),
-                user_id: user_id.raw(),
-            },
-            cancellation,
-        );
-        let launchers = parse_optional_output(
-            launcher_output,
+                .run(&executable.path, launcher_operation, cancellation),
             |bytes, _| parse_launcher_packages(bytes),
             user_id,
             cancellation,
+            OptionalOutputContext {
+                operation: DeviceOperationKind::QueryLaunchers,
+                stage: DeviceOperationStage::InventoryRead,
+                stdout_limit: launcher_operation.max_output_bytes(),
+                stderr_limit: launcher_operation.max_stderr_bytes(),
+            },
         )?;
+        if let Some(diagnostic) = launcher_diagnostic {
+            inventory_diagnostics.push(diagnostic);
+        }
 
         self.verify_inventory_session(
             &executable.path,
@@ -892,8 +1176,12 @@ impl AdbDeviceService {
             &transport_id,
             cancellation,
         )?;
-        let (applications, completeness, issues) =
+        let (applications, mut completeness, mut issues) =
             combine_packages(packages, details.as_ref(), launchers.as_ref());
+        if installer_metadata_unavailable {
+            completeness = InventoryCompleteness::Partial;
+            issues.push(InventoryIssue::InstallerMetadataUnavailable);
+        }
         let inventory = ApplicationInventory {
             device_id: session.device_id,
             session_revision: session.revision,
@@ -901,6 +1189,7 @@ impl AdbDeviceService {
             applications,
             completeness,
             issues,
+            diagnostics: inventory_diagnostics,
         };
         self.remember_inventory(&inventory)?;
         Ok(inventory)
@@ -1575,29 +1864,70 @@ mod permission_completeness_tests {
     }
 }
 
+#[derive(Clone, Copy)]
+struct OptionalOutputContext {
+    operation: DeviceOperationKind,
+    stage: DeviceOperationStage,
+    stdout_limit: usize,
+    stderr_limit: usize,
+}
+
 fn parse_optional_output<T>(
     output: Result<crate::process::ProcessOutput, DeviceError>,
     parse: impl FnOnce(&[u8], AndroidUserId) -> Result<T, DeviceError>,
     user_id: AndroidUserId,
     cancellation: &CancellationToken,
-) -> Result<Option<T>, DeviceError> {
+    context: OptionalOutputContext,
+) -> Result<(Option<T>, Option<DeviceError>), DeviceError> {
     if cancellation.is_cancelled() {
         return Err(cancellation_error(cancellation));
     }
     match output {
-        Ok(output) if output.success => Ok(parse(&output.stdout, user_id).ok()),
-        Ok(_) => Ok(None),
+        Ok(output) if output.success => match parse(&output.stdout, user_id) {
+            Ok(value) => Ok((Some(value), None)),
+            Err(error) => Ok((
+                None,
+                Some(
+                    error
+                        .with_output_details(
+                            context.operation,
+                            output.stdout.len(),
+                            context.stdout_limit,
+                            DeviceOutputStream::Stdout,
+                        )
+                        .with_stage(context.stage),
+                ),
+            )),
+        },
+        Ok(output) => Ok((
+            None,
+            Some(command_failure_error(
+                &output,
+                context.operation,
+                context.stage,
+                context.stdout_limit,
+                context.stderr_limit,
+            )),
+        )),
         Err(error)
             if matches!(
                 error.code,
                 DeviceErrorCode::AdbCommandFailed
+                    | DeviceErrorCode::UnsupportedCommand
                     | DeviceErrorCode::TimedOut
                     | DeviceErrorCode::OutputLimitExceeded
                     | DeviceErrorCode::MalformedResponse
                     | DeviceErrorCode::InventoryLimitExceeded
             ) =>
         {
-            Ok(None)
+            Ok((
+                None,
+                Some(
+                    error
+                        .with_operation(context.operation)
+                        .with_stage(context.stage),
+                ),
+            ))
         }
         Err(error) => Err(error),
     }
@@ -2496,14 +2826,7 @@ impl ApplicationInventoryService for AdbDeviceService {
         })();
         match result {
             Ok(snapshot) => Ok(snapshot),
-            Err(error) => {
-                if error.code != DeviceErrorCode::UserNotAvailable
-                    && error.code != DeviceErrorCode::Cancelled
-                {
-                    self.invalidate_selection();
-                }
-                Err(error)
-            }
+            Err(error) => Err(self.reconcile_selection_after_error(error)),
         }
     }
 
@@ -2516,14 +2839,7 @@ impl ApplicationInventoryService for AdbDeviceService {
         let result = self.read_inventory_inner(user_id, cancellation);
         match result {
             Ok(inventory) => Ok(inventory),
-            Err(error) => {
-                if error.code != DeviceErrorCode::UserNotAvailable
-                    && error.code != DeviceErrorCode::Cancelled
-                {
-                    self.invalidate_selection();
-                }
-                Err(error)
-            }
+            Err(error) => Err(self.reconcile_selection_after_error(error)),
         }
     }
 }
@@ -2545,15 +2861,7 @@ impl ApplicationMetadataService for AdbDeviceService {
             crate::process::MAX_APK_OUTPUT,
             cancellation,
         );
-        if result.as_ref().is_err_and(|error| {
-            matches!(
-                error.code,
-                DeviceErrorCode::SelectionExpired | DeviceErrorCode::DeviceNotReady
-            )
-        }) {
-            self.invalidate_selection();
-        }
-        result
+        result.map_err(|error| self.reconcile_selection_after_error(error))
     }
 }
 
@@ -2639,15 +2947,7 @@ impl ScanDataSource for AdbDeviceService {
         let _operation = self.lock_operation()?;
         let result =
             self.estimate_metadata_transfer_inner(user_id, package_id, locale, cancellation);
-        if result.as_ref().is_err_and(|error| {
-            matches!(
-                error.code,
-                DeviceErrorCode::SelectionExpired | DeviceErrorCode::DeviceNotReady
-            )
-        }) {
-            self.invalidate_selection();
-        }
-        result
+        result.map_err(|error| self.reconcile_selection_after_error(error))
     }
 
     fn read_metadata_with_budget(
@@ -2668,15 +2968,7 @@ impl ScanDataSource for AdbDeviceService {
             max_staging_bytes,
             cancellation,
         );
-        if result.as_ref().is_err_and(|error| {
-            matches!(
-                error.code,
-                DeviceErrorCode::SelectionExpired | DeviceErrorCode::DeviceNotReady
-            )
-        }) {
-            self.invalidate_selection();
-        }
-        result
+        result.map_err(|error| self.reconcile_selection_after_error(error))
     }
 
     fn validate_session(
@@ -2706,15 +2998,7 @@ impl ApplicationPermissionService for AdbDeviceService {
     ) -> Result<ApplicationPermissionReport, DeviceError> {
         let _operation = self.lock_operation()?;
         let result = self.read_permissions_inner(user_id, package_id, cancellation);
-        if result.as_ref().is_err_and(|error| {
-            matches!(
-                error.code,
-                DeviceErrorCode::SelectionExpired | DeviceErrorCode::DeviceNotReady
-            )
-        }) {
-            self.invalidate_selection();
-        }
-        result
+        result.map_err(|error| self.reconcile_selection_after_error(error))
     }
 }
 

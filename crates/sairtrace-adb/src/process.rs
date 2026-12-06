@@ -65,6 +65,7 @@ pub(crate) enum AdbOperation<'a> {
         serial: &'a str,
         transport_id: &'a str,
         user_id: u32,
+        include_installer: bool,
     },
     DumpPackages {
         serial: &'a str,
@@ -122,6 +123,10 @@ impl AdbOperation<'_> {
     const fn diagnostic_kind(self) -> Option<DeviceOperationKind> {
         match self {
             Self::ListUsers { .. } => Some(DeviceOperationKind::ListUsers),
+            Self::ListPackages {
+                include_installer: true,
+                ..
+            } => Some(DeviceOperationKind::ListPackagesWithInstallerMetadata),
             Self::ListPackages { .. } => Some(DeviceOperationKind::ListPackages),
             Self::DumpPackages { .. } => Some(DeviceOperationKind::DumpPackages),
             Self::QueryLaunchers { .. } => Some(DeviceOperationKind::QueryLaunchers),
@@ -173,21 +178,29 @@ impl AdbOperation<'_> {
                 serial,
                 transport_id,
                 user_id,
-            } => vec![
-                OsString::from("-s"),
-                OsString::from(serial),
-                OsString::from("-t"),
-                OsString::from(transport_id),
-                OsString::from("shell"),
-                OsString::from("pm"),
-                OsString::from("list"),
-                OsString::from("packages"),
-                OsString::from("-U"),
-                OsString::from("-i"),
-                OsString::from("--show-versioncode"),
-                OsString::from("--user"),
-                OsString::from(user_id.to_string()),
-            ],
+                include_installer,
+            } => {
+                let mut arguments = vec![
+                    OsString::from("-s"),
+                    OsString::from(serial),
+                    OsString::from("-t"),
+                    OsString::from(transport_id),
+                    OsString::from("shell"),
+                    OsString::from("pm"),
+                    OsString::from("list"),
+                    OsString::from("packages"),
+                    OsString::from("-U"),
+                ];
+                if include_installer {
+                    arguments.push(OsString::from("-i"));
+                }
+                arguments.extend([
+                    OsString::from("--show-versioncode"),
+                    OsString::from("--user"),
+                    OsString::from(user_id.to_string()),
+                ]);
+                arguments
+            }
             Self::DumpPackages {
                 serial,
                 transport_id,
@@ -387,6 +400,14 @@ impl AdbOperation<'_> {
             Self::DumpDeviceIdle { .. } => MAX_PERMISSION_IDLE_OUTPUT,
         }
     }
+
+    pub(crate) const fn max_stderr_bytes(self) -> usize {
+        if matches!(self, Self::ReadApk { .. }) {
+            MAX_CONTROL_OUTPUT
+        } else {
+            self.max_output_bytes()
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -395,6 +416,7 @@ pub(crate) struct ProcessOutput {
     /// Captured only for bounded command-failure classification; never logged or returned over IPC.
     pub stderr: Vec<u8>,
     pub success: bool,
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -471,16 +493,11 @@ impl ProcessExecutor for SystemProcessExecutor {
             }));
         }
 
-        let stderr_limit = if matches!(operation, AdbOperation::ReadApk { .. }) {
-            MAX_CONTROL_OUTPUT
-        } else {
-            operation.max_output_bytes()
-        };
         run_child_with_limits(
             build_adb_command(executable, operation),
             operation.timeout(),
             operation.max_output_bytes(),
-            stderr_limit,
+            operation.max_stderr_bytes(),
             operation.diagnostic_kind(),
             cancellation,
         )
@@ -666,10 +683,12 @@ fn run_child_with_limits(
         .map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?
         .bytes;
     let status = status.map_err(|_| DeviceError::new(DeviceErrorCode::Internal))?;
+    let exit_code = status.code();
     Ok(ProcessOutput {
         stdout,
         stderr,
         success: status.success(),
+        exit_code,
     })
 }
 
@@ -925,6 +944,7 @@ mod tests {
             serial: "USB-SERIAL-1",
             transport_id: "17",
             user_id: 10,
+            include_installer: true,
         }
         .arguments()
         .into_iter()
@@ -943,6 +963,34 @@ mod tests {
                 "packages",
                 "-U",
                 "-i",
+                "--show-versioncode",
+                "--user",
+                "10",
+            ]
+        );
+
+        let fallback_arguments = AdbOperation::ListPackages {
+            serial: "USB-SERIAL-1",
+            transport_id: "17",
+            user_id: 10,
+            include_installer: false,
+        }
+        .arguments()
+        .into_iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            fallback_arguments,
+            [
+                "-s",
+                "USB-SERIAL-1",
+                "-t",
+                "17",
+                "shell",
+                "pm",
+                "list",
+                "packages",
+                "-U",
                 "--show-versioncode",
                 "--user",
                 "10",

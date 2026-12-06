@@ -505,3 +505,44 @@ The updated feasibility study compares optimized ADB, selective resource access,
 The benign fixture project now includes a Windows Gradle Wrapper pinned to Gradle 9.9.3 and its published distribution checksum. Its wrapper JAR checksum was verified against the publisher's checksum. The host has JDK 25.0.5 and Build-Tools 36.0.0/AAPT2, but lacks Android Platform 36. The cached Gradle 9.9.3 executable failed before project configuration with `Could not initialize native services` / `Failed to load native library 'native-platform.dll' for Windows 11 amd64`. The wrapper was not run, no SDK component or license was installed/accepted, and no fixture APK was built or installed. Fixture APK validation remains pending both Platform 36 and a working Gradle native-service runtime, followed by an isolated emulator or separately authorized test device.
 
 Phase 6D visual review of scale levels, Windows DPI combinations, themes, result expansion, targeted package routing and native UI-started scan remains with the owner. Phase 6D and Phase 6 acceptance remain pending; the branch is unmerged and Phase 7 is unauthorized.
+
+## Phase 6D Android 10 / Huawei compatibility verification (2026-12-06)
+
+This targeted stabilization was authorized on the existing `feature/phase-6-threat-detection` branch after the owner reported an inventory failure and unexpected device deselection on a Huawei JEF-NX9, Android 10/API 29, user 0. All device commands were read-only and pinned to the newly authorized Huawei transport after authorization was re-established. The device serial and transport identifier were excluded from logs and this record. The Samsung Galaxy A71/Android 13 remains the separate reference device; no claims are extended to untested versions or OEMs.
+
+### Reproduction and root cause
+
+The typed inventory request first ran `pm list packages -U -i --show-versioncode --user 0`. The command exited 255 after 786 stdout bytes and 1,257 stderr bytes (combined bounded diagnostics; raw output was not retained). Sanitized stderr identified a `PackageManagerShellCommand.runListPackages` `IllegalArgumentException` while resolving an orphan installer reference (`Unknown package: <redacted>`). This is a PackageManager installer-attribution failure for `-i`, not a missing ADB transport, package-ID validation error, or general unsupported package-list operation. A pinned read-only property query succeeded on the same transport immediately afterward.
+
+The fixed fallback, `pm list packages -U --show-versioncode --user 0`, exited 0 and returned 267 rows in 16,641 bytes. It retained both mixed-case owner-reported identifiers (`com.huawei.localBackup` and `com.huawei.android.FloatTasks`) exactly. The unadorned `pm list packages --user 0` also exited 0 (8,882 bytes); no list limit was raised. The original production command's ten partial rows were not returned as a complete inventory.
+
+`dumpsys package` exited 0 in 278 ms and returned 3,754,428 bytes, below the existing 16 MiB per-stream limit. The active package section contained 268 unique exact-case package headers: 266 of 267 fallback list rows matched exactly, one list row had no detail record, and two dump records were not in that list. The launcher query exited 0 in 74 ms and returned 3,937 bytes / 74 component rows; the production parser identified 72 distinct visible packages. These optional operations were successful; the missing detail remains unknown and does not discard the base package list.
+
+The previous inventory error path invalidated the current selection for any non-cancellation ADB error. This conflated a command failure with a transport/session change. The service now checks the selected serial and transport independently after ordinary operation failures and clears selection only when a fresh check confirms absent, unauthorized, offline/not-ready, unsupported, missing-identity, or changed-session state. It does not choose a replacement device. A failed host refresh preserves the last catalog; a successful refresh still expires an observed changed session.
+
+### Implemented compatibility and regression coverage
+
+When the optional `-i` operation fails with a recognized PackageManager exception or unsupported-command response, the adapter verifies the exact current transport, retries once without installer attribution, and caches that negative capability only for the current device/session revision. It preserves package IDs, UIDs and version codes; marks installer attribution unavailable; marks inventory partial; and exposes a sanitized operation, stage, exit code, stream/byte bounds and allowlisted technical category in Advanced Mode. It does not retry malformed responses, output limits, timeouts, cancellation, arbitrary nonzero exits or a changed session. No output, time, parser-row or APK safety limit was increased.
+
+Optional package-dump and launcher failures now retain independently parsed inventory sections and carry section-specific diagnostics. Package identifiers remain case-sensitive. User-facing guidance describes the failed operation and retry action without recommending reconnection for an unrelated PackageManager error. Regression tests include the sanitized Android 10 exception shape, successful fallback, session-scoped capability caching, mixed-case identifiers, authorization loss before retry, changed transport, ordinary errors that retain selection, and optional-section diagnostics.
+
+### Verification commands and results
+
+The documented low-memory settings were used (one Cargo build job and debug symbols disabled for test/dev); Cargo dependency resolution was offline and locked. No GitHub Actions run, dependency reinstall, clean build or unrelated release build was performed.
+
+| Check | Result |
+| --- | --- |
+| `cargo check --workspace --all-targets --locked --offline --jobs 1` | Passed after implementation. |
+| `cargo test --workspace --locked --offline --jobs 1 -- --test-threads=1` | Passed: 132 tests across workspace crates (77 ADB, 20 APK, 31 core, 4 Tauri), zero failures; doc tests passed. Includes targeted Huawei response and session regressions. |
+| `cargo test -p sairtrace-adb --locked --offline --jobs 1 --lib -- --test-threads=1` | Re-run after the optional-output helper and command-classifier refinements: 79 ADB tests passed, zero failures. |
+| `cargo fmt --all -- --check` | Passed after the final optional-section helper and command-classifier refinements. |
+| `cargo clippy --workspace --all-targets --locked --offline --jobs 1 -- -D warnings` | Passed with warnings denied after the final optional-section helper and command-classifier refinements. |
+| `pnpm.cmd check` | Passed: lint, TypeScript, frontend tests (53), and Vite production build. Frontend sources were unchanged after this check. |
+| Incremental native Tauri debug build | An initial attempt rebuilt the frontend and Rust sources but could not replace the open executable (`Access is denied`, Windows error 5). After the owner closed SairTrace, `pnpm.cmd tauri build --debug --no-bundle` passed incrementally with one Cargo job and dev/test debug symbols disabled. The final `target/debug/sairtrace-tauri.exe` SHA-256 is `D56A2B4E36218DF169639EEF234249A32F80D8891C02E160ECA261E4C8545A53`. |
+| Native startup | The final executable was launched visibly and remained running with the `SairTrace` window. Host ADB showed no device rows after the owner closed the previous app, so the latest-binary Huawei inventory retest is pending reconnection. |
+
+### Native desktop verification status
+
+The owner manually ran Overview authorization/selection, Refresh profiles and Load inventory in the native application and reported that the inventory loaded and the device remained selected. This confirmed the recovery path in the executable open before the final optional-diagnostic/classifier refinements; the owner did not report whether mixed-case rows or the Advanced Mode installer diagnostic were visible. After closing that app, the final executable was built and launched. Host ADB then showed no device rows, so the same flow still needs a read-only check against the freshly rebuilt binary after reconnection. Automated service/parser tests and the direct core-service smoke are not represented as latest-binary UI verification.
+
+The broader evidence-collection architecture review and benign fixture preparation/validation requested for Phase 6 remain pending owner review. Phase 6D compatibility stabilization remains unapproved and unmerged; Phase 7 is unauthorized.
