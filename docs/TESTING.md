@@ -428,3 +428,35 @@ The scan process also recorded its peak staged-APK bytes. In a separate 200 ms s
 The revised workspace uses local semantic Light/Dark/System tokens, a bounded master-detail inventory table, a separate scan workspace, Radix Select/Tabs, local Button/Badge/Input primitives, and Lucide icons. A source-level contrast calculation across the three text tokens (`ink`, `ink-soft`, `ink-muted`) and canvas/surface/surface-raised/surface-muted tokens produced a minimum ratio of 4.73:1 in Light and 6.09:1 in Dark. The calculation checks authored hex token pairs only; it does not establish rendered contrast for every component or replace visual review. The frontend theme preference tests and production build passed, but rendered spacing, focus order, responsive layout, Simple/Advanced differences, and both themes still require owner review because this host could not capture WebView content.
 
 The Android fixture project remains unbuilt, the real-device evidence is sampled rather than exhaustive, and no detection accuracy or false-positive rate has been validated. The native desktop scan path, Light/Dark visual acceptance, and Phase 6 owner acceptance remain pending. Phase 6 is not merged; Phase 7 remains unauthorized.
+
+## Phase 6C frontend rebuild and feasibility verification (2026-12-06)
+
+Phase 6C was authorized on 2026-12-06 on `feature/phase-6-threat-detection`. This record covers implementation and local verification only. Phase 6 remains unapproved and unmerged; Phase 7 is not authorized. No new device commands or device mutations were run for this subphase. The browser preview contains synthetic fixture data only and is separate from the production entry.
+
+### Frontend checks
+
+| Check | Result |
+| --- | --- |
+| `pnpm.cmd check` | Passed on the final product source: ESLint, TypeScript, 45 frontend tests across 9 files, and the production Vite build (2,293 modules; CSS 53.90 kB, JavaScript 421.31 kB / 130.38 kB gzip). The frontend tests cover shell, inventory Radix selectors, scan states and session behavior. |
+| `pnpm.cmd run ui:preview:build` | Passed after preview changes: 2,209 modules; preview JavaScript 254.02 kB / 77.79 kB gzip. Output is `preview-dist/`, ignored by Git. |
+| Production preview-marker check | Passed: searched generated `dist/` for `org.example.*`, `Development preview`, `synthetic fixture data`, and `Preview scenarios`; no matches. |
+| Browser preview server | Returned HTTP 200 at `http://127.0.0.1:1421/`; it binds only to loopback. This confirms the dev server responds, not full rendered-state visual acceptance. |
+| GitHub Actions / dependency reinstall | Not run. Existing installed dependencies and incremental artifacts were reused. |
+
+### Native desktop smoke
+
+The incremental build command was `pnpm.cmd tauri build --debug --no-bundle`, with process-scoped `CARGO_BUILD_JOBS=1`, `CARGO_PROFILE_TEST_DEBUG=0`, and `CARGO_PROFILE_DEV_DEBUG=0`. It passed and built `target/debug/sairtrace-tauri.exe`. Final executable SHA-256: `E9848015865DED94E3950AED88668B77737ACA9256A994865D8AAB93A1B59DAB`. No release build or installer packaging was performed.
+
+The first launch using the default WebView2 profile exited with code 101 and `HRESULT(0x800700AA): The requested resource is in use.` Launching the same rebuilt executable with process-scoped `WEBVIEW2_USER_DATA_FOLDER` pointing to a dedicated temporary profile succeeded: the window title was `SairTrace`, its native handle was nonzero, and Windows reported the process responding after seven seconds. The application is left open for owner review. This verifies native startup only; this agent did not operate the UI, start a UI scan, test device controls, or claim visual acceptance.
+
+### Rendered visual review limits
+
+No final rendered screenshot is available from this host. Earlier capture attempts could not inspect WebView2: `CopyFromScreen` returned an invalid-handle error, `PrintWindow` returned a black WebView image, UI Automation exposed the native window but no page controls, Firefox headless failed to launch a tab subprocess, and Edge headless exited without a screenshot. These are host capture limitations, not evidence that the interface rendered blank. The final native window is open for owner-operated review; Dark, Light, System, responsive layout, keyboard flow, inventory/details, scan progress and result states still need visual acceptance. The browser preview provides synthetic state controls but is not a substitute for native IPC verification.
+
+### Evidence-collection and fixtures
+
+The architecture comparison and recommendation are in [PHASE-6C-EVIDENCE-ARCHITECTURE](PHASE-6C-EVIDENCE-ARCHITECTURE.md). The 475-package / 12 permission / 3 APK-attempt / 256 MiB / 28.4-second latest Smart result is the owner's prior report, not a scan repeated for Phase 6C. Prior direct service runs and inventory timings are separately labeled in that report. No APKs were fetched during this feasibility work, and no accuracy or malware-detection claim is made.
+
+The benign Android fixture project remains source-only and was neither built nor installed. This host still lacks the Android platform SDK and compatible Gradle executable. The updated fixture README records JDK 17+, Gradle 9.6+, Android Platform 36, Build-Tools 36.0.0, and the nine generated `assemble*Debug` tasks. APK-level verification remains pending an isolated emulator or dedicated test device; the Galaxy A71 was not used for fixture installation.
+
+Owner visual review remains pending. The hybrid companion direction is proposed only. No companion, companion protocol, selective APK range collector, architecture replacement, or Phase 7 implementation is authorized by this work.
