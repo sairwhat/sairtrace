@@ -169,7 +169,8 @@ describe("application inventory", () => {
     });
     const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
 
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
     await user.click(screen.getByRole("button", { name: "Read APK metadata" }));
@@ -210,7 +211,8 @@ describe("application inventory", () => {
     });
     const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
 
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.android.chrome/ }));
     await user.click(screen.getByRole("button", { name: "Read APK metadata" }));
@@ -265,7 +267,8 @@ describe("application inventory", () => {
     });
     render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
 
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     expect(await screen.findByText("com.example.hidden")).toBeTruthy();
     expect(screen.getByText("com.example.launcher")).toBeTruthy();
@@ -286,7 +289,8 @@ describe("application inventory", () => {
     readApplicationInventory.mockReturnValue(new Promise((resolve) => { resolveInventory = resolve; }));
     const user = userEvent.setup();
     const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
 
     view.rerender(<ApplicationInventoryPanel deviceId={9} sessionRevision={5} />);
@@ -310,7 +314,8 @@ describe("application inventory", () => {
     readApplicationInventory.mockReturnValue(new Promise((resolve) => { resolveInventory = resolve; }));
     const user = userEvent.setup();
     render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(screen.getByRole("button", { name: "Cancel request" }));
 
@@ -342,7 +347,8 @@ describe("application inventory", () => {
       })),
     });
     render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
 
     const table = await screen.findByRole("table", { name: "Installed applications for the selected Android profile" });
@@ -359,7 +365,8 @@ describe("application inventory", () => {
     readApplicationInventory.mockResolvedValue(singleApplicationInventory());
     readApplicationPermissions.mockResolvedValue(permissionReport());
     render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="simple" />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
     await user.click(screen.getByText("Permissions and special access"));
@@ -384,7 +391,8 @@ describe("application inventory", () => {
     readApplicationInventory.mockResolvedValue(singleApplicationInventory());
     readApplicationPermissions.mockResolvedValue(permissionReport());
     render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
     await user.click(screen.getByText("Permissions and special access"));
@@ -427,7 +435,8 @@ describe("application inventory", () => {
     readApplicationInventory.mockResolvedValue(singleApplicationInventory());
     readApplicationPermissions.mockResolvedValue(report);
     render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
     await user.click(screen.getByText("Permissions and special access"));
@@ -445,7 +454,8 @@ describe("application inventory", () => {
     readApplicationInventory.mockResolvedValue(singleApplicationInventory());
     readApplicationPermissions.mockResolvedValue(report);
     render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="simple" />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
     await user.click(screen.getByText("Permissions and special access"));
@@ -463,7 +473,8 @@ describe("application inventory", () => {
     readApplicationInventory.mockResolvedValue(singleApplicationInventory());
     readApplicationPermissions.mockReturnValue(new Promise((resolve) => { resolveReport = resolve; }));
     const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.example.permissions/ }));
     await user.click(screen.getByText("Permissions and special access"));
@@ -529,7 +540,8 @@ describe("application inventory", () => {
       warnings: [],
     });
     render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} mode="advanced" />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.example.localized/ }));
     await user.click(screen.getByRole("button", { name: "Read APK metadata" }));
@@ -576,7 +588,8 @@ describe("application inventory", () => {
     });
     readApplicationMetadata.mockReturnValue(new Promise((resolve) => { resolveMetadata = resolve; }));
     const view = render(<ApplicationInventoryPanel deviceId={9} sessionRevision={4} />);
-    await user.selectOptions(await screen.findByLabelText("Android profile"), "0");
+    await user.click(await screen.findByRole("combobox", { name: "Android profile" }));
+await user.click(await screen.findByRole("option", { name: /Primary profile/ }));
     await user.click(screen.getByRole("button", { name: "Load inventory" }));
     await user.click(await screen.findByRole("button", { name: /com.example.stale/ }));
     await user.click(screen.getByRole("button", { name: "Read APK metadata" }));

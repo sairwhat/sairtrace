@@ -34,6 +34,12 @@ Permission probe failures are isolated by section: parsed rows from a partially 
 
 Use local incremental verification as the routine path. Keep the existing dependency installation and Cargo target cache. Run `pnpm install --frozen-lockfile` only for a fresh environment or after dependency/lockfile changes. Run `pnpm check` for frontend changes; it covers lint, typecheck, tests and Vite build. When Rust files change, run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings`, and `cargo test --workspace --locked --jobs 1`. Use `cargo check --workspace --locked --jobs 1` or a full `pnpm tauri build --debug --no-bundle` when Rust/native integration changes or phase acceptance requires a desktop build. Avoid repeating unaffected checks.
 
+### Frontend visual preview
+
+Use `pnpm ui:preview` to run the isolated browser preview at `http://127.0.0.1:1421`. It uses a separate Vite config and entry under `preview/`, binds only to loopback, and contains clearly labeled `org.example.*` fixtures. It has no Tauri IPC or device-service imports. The state picker covers disconnected/connected overview, inventory details, active/completed/partial scans, findings, insufficient evidence, and errors; theme and information mode can also be changed.
+
+`pnpm ui:preview:build` builds that preview into `preview-dist/`. The directory is ignored by Git and ESLint. The regular `pnpm build` and Tauri build use the production entry and `dist/`; preview fixture markers must not appear in that output. Browser preview is for layout and interaction review, not evidence of native IPC/device behavior or owner acceptance.
+
 ### Recommended low-memory Cargo configuration
 
 On memory-constrained Windows hosts, use one Cargo job and disable debug symbols for the test and development profiles in the current shell before running relevant checks. This configuration passed the Phase 2 workspace tests and native Tauri debug build after earlier pagefile-related failures:
@@ -67,3 +73,7 @@ Phase 6B coverage, fixture, and workstation redesign work was authorized 2026-12
 ### Phase 6 scan verification
 
 The Threat Detection view requires the selected, authorized device and an explicit profile. Smart Scan is the default; Quick reads inventory only, and Deep performs more bounded permission and selective metadata checks. Every strategy has explicit attempt, duration, transfer, and temporary-staging limits, and the UI reports actual coverage and bytes. “No concerning findings” is scoped to a fully inspected package and is not a safety verdict. A scan holds the selected device session and remains read-only; do not interpret fixtures as real-device results. See [DETECTION](DETECTION.md) and [ADR 0014](adr/0014-phase-six-threat-detection.md).
+
+## Phase 6C review boundary
+
+The isolated browser preview is available through `pnpm ui:preview` at `http://127.0.0.1:1421`; it contains synthetic fixtures and has no device or scan-service imports. Run `pnpm ui:preview:build` to verify its separate output. The normal `pnpm build` and Tauri build use only the production entry. Native visual acceptance remains an owner review gate even when frontend tests, preview builds, and native process startup pass. Phase 6C does not authorize companion implementation, installation, architecture replacement, Phase 6 merge, or Phase 7.

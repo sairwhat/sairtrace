@@ -346,7 +346,6 @@ export function ApplicationInventoryPanel({
     <section className="inventory-card" aria-labelledby="inventory-title" aria-busy={busy !== null}>
       <header className="inventory-header">
         <div>
-          <p className="eyebrow">READ-ONLY APPLICATION INVENTORY</p>
           <h2 id="inventory-title">Installed applications</h2>
           <p>Package identifiers and Android package-manager data for the selected profile.</p>
         </div>
@@ -362,11 +361,12 @@ export function ApplicationInventoryPanel({
 
       <div className="inventory-profile-row">
         <label htmlFor="inventory-user">Android profile</label>
-        <select
+        <SelectControl
           id="inventory-user"
+          label="Android profile"
           disabled={busy !== null || users.length === 0}
-          onChange={(event) => {
-            const nextUserId = event.currentTarget.value === "" ? null : Number(event.currentTarget.value);
+          onValueChange={(value) => {
+            const nextUserId = value === "none" ? null : Number(value);
             setUserId(Number.isInteger(nextUserId) && nextUserId !== null ? nextUserId : null);
             onInventorySummary?.(null);
             setInventory(null);
@@ -374,11 +374,9 @@ export function ApplicationInventoryPanel({
             setApkMetadata(null);
             setPermissionReport(null);
           }}
-          value={userId ?? ""}
-        >
-          <option value="">Choose a profile</option>
-          {users.map((user) => <option key={user.id} value={user.id}>{profileLabel(user)}</option>)}
-        </select>
+          value={userId === null ? "none" : String(userId)}
+          options={[{ value: "none", label: "Choose a profile" }, ...users.map((user) => ({ value: String(user.id), label: profileLabel(user) }))]}
+        />
         {users.length === 0 && busy === "profiles" ? <span role="status">Loading device profiles…</span> : null}
       </div>
 
@@ -558,7 +556,7 @@ function ApplicationDetails({
   }
   return (
     <aside className="application-details" aria-labelledby="application-details-title">
-      <p className="eyebrow">PACKAGE DETAILS</p>
+      <p className="eyebrow">App details</p>
       <h3 id="application-details-title">{label || application.packageId}</h3>
       <p className="application-detail-package">{application.packageId}</p>
       {metadata?.icon.state === "available" && metadata.icon.dataUrl ? (

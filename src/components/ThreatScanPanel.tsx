@@ -235,7 +235,6 @@ export function ThreatScanPanel({
     <section className="inventory-card threat-scan-card" aria-labelledby="threat-scan-title" aria-busy={busy}>
       <header className="inventory-header">
         <div>
-          <p className="eyebrow">READ-ONLY THREAT ASSESSMENT</p>
           <h2 id="threat-scan-title">Application scan</h2>
           <p>Deterministic review indicators from Android and APK evidence. Findings are not malware verdicts.</p>
         </div>
@@ -249,15 +248,13 @@ export function ThreatScanPanel({
 
       <div className="inventory-profile-row">
         <label htmlFor="scan-profile">Android profile</label>
-        <select id="scan-profile" disabled={busy || loadingProfiles || users.length === 0} value={userId ?? ""} onChange={(event) => {
-          setUserId(Number(event.currentTarget.value));
+        <SelectControl id="scan-profile" label="Android profile" disabled={busy || loadingProfiles || users.length === 0} value={userId === null ? "none" : String(userId)} onValueChange={(value) => {
+          setUserId(value === "none" ? null : Number(value));
           setReport(null);
           setLiveFindings([]);
           setProgress(null);
           setError(null);
-        }}>
-          {users.map((user) => <option key={user.id} value={user.id}>{profileLabel(user)}</option>)}
-        </select>
+        }} options={[{ value: "none", label: "Choose a profile" }, ...users.map((user) => ({ value: String(user.id), label: profileLabel(user) }))]} />
         <label htmlFor="scan-strategy" className="scan-strategy-select">
           <span>Scan strategy</span>
           <SelectControl id="scan-strategy" label="Scan strategy" disabled={busy} value={strategy} onValueChange={(value) => setStrategy(value as ScanStrategy)} options={[
@@ -292,7 +289,6 @@ export function ThreatScanPanel({
         <section className="scan-findings" aria-labelledby="scan-findings-title">
           <div className="scan-section-heading">
             <div>
-              <p className="eyebrow">REVIEW INDICATORS</p>
               <h3 id="scan-findings-title">{report ? "Findings" : "Findings observed so far"} ({live.length})</h3>
             </div>
           </div>
@@ -305,7 +301,7 @@ export function ThreatScanPanel({
         <section className="scan-applications" aria-labelledby="scan-apps-title">
           <div className="scan-section-heading">
             <div>
-              <p className="eyebrow">COVERAGE BY APPLICATION</p>
+              <p className="eyebrow">Applications by classification</p>
               <h3 id="scan-apps-title">Inspected and uninspected packages</h3>
             </div>
           </div>
@@ -344,7 +340,7 @@ function ScanSummary({ report, counts }: { report: ThreatScanReport; counts: Rec
     <section className="scan-summary" aria-label="Scan summary">
       <div className="scan-summary-heading">
         <div>
-          <p className="eyebrow">{report.strategy.toUpperCase()} SCAN · {report.completion.toUpperCase()}</p>
+          <p className="eyebrow">{report.strategy} scan · {report.completion}</p>
           <h3>{coverage.totalApplications} applications in inventory</h3>
           <p>{coverage.inventoryComplete ? "Package inventory completed." : "Package inventory is partial."} No scan outcome implies that uninspected applications are safe.</p>
         </div>

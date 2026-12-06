@@ -1,6 +1,7 @@
 import type { DeviceSnapshot } from "../deviceApi";
 import type { ScanStrategy } from "../detectionApi";
 import { Info, Palette, ShieldCheck, SlidersHorizontal, Wrench } from "lucide-react";
+import { SelectControl } from "./ui/select";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type ViewingModePreference = "simple" | "advanced";
@@ -31,9 +32,9 @@ export function SettingsPanel({
         </div>
         <label className="setting-row" htmlFor="theme-preference">
           <span><strong>Theme</strong><small>System follows your Windows appearance setting.</small></span>
-          <select aria-label="Theme" id="theme-preference" value={theme} onChange={(event) => onThemeChange(event.currentTarget.value as ThemePreference)}>
-            <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
-          </select>
+          <SelectControl id="theme-preference" label="Theme" value={theme} onValueChange={(value) => onThemeChange(value as ThemePreference)} options={[
+            { value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" },
+          ]} />
         </label>
       </section>
 
@@ -44,15 +45,15 @@ export function SettingsPanel({
         </div>
         <label className="setting-row" htmlFor="mode-preference">
           <span><strong>Default information mode</strong><small>Advanced mode adds technical evidence without changing device access.</small></span>
-          <select aria-label="Default information mode" id="mode-preference" value={mode} onChange={(event) => onModeChange(event.currentTarget.value as ViewingModePreference)}>
-            <option value="simple">Simple</option><option value="advanced">Advanced</option>
-          </select>
+          <SelectControl id="mode-preference" label="Default information mode" value={mode} onValueChange={(value) => onModeChange(value as ViewingModePreference)} options={[
+            { value: "simple", label: "Simple" }, { value: "advanced", label: "Advanced" },
+          ]} />
         </label>
         <label className="setting-row" htmlFor="scan-strategy-preference">
           <span><strong>Default scan strategy</strong><small>Smart balances targeted checks with rotating metadata coverage.</small></span>
-          <select aria-label="Default scan strategy" id="scan-strategy-preference" value={defaultStrategy} onChange={(event) => onDefaultStrategyChange(event.currentTarget.value as ScanStrategy)}>
-            <option value="quick">Quick</option><option value="smart">Smart — recommended</option><option value="deep">Deep — bounded</option>
-          </select>
+          <SelectControl id="scan-strategy-preference" label="Default scan strategy" value={defaultStrategy} onValueChange={(value) => onDefaultStrategyChange(value as ScanStrategy)} options={[
+            { value: "quick", label: "Quick" }, { value: "smart", label: "Smart — recommended" }, { value: "deep", label: "Deep — bounded" },
+          ]} />
         </label>
       </section>
 

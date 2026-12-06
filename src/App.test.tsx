@@ -54,8 +54,10 @@ describe("SairTrace workstation shell", () => {
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
 
-    await user.selectOptions(screen.getByLabelText("Theme"), "dark");
-    await user.selectOptions(screen.getByLabelText("Default scan strategy"), "deep");
+    await user.click(screen.getByRole("combobox", { name: "Theme" }));
+    await user.click(screen.getByRole("option", { name: "Dark" }));
+    await user.click(screen.getByRole("combobox", { name: "Default scan strategy" }));
+    await user.click(screen.getByRole("option", { name: "Deep — bounded" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(window.localStorage.getItem("st.theme")).toBe("dark");
     expect(window.localStorage.getItem("st.scanStrategy")).toBe("deep");
@@ -80,7 +82,7 @@ describe("SairTrace workstation shell", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Application inventory" })).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: /Activity trace/ }));
-    expect(screen.getByRole("heading", { name: "Activity tracing is planned" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Activity tracing is not available yet" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: /History/ }));
     expect(screen.getByRole("heading", { name: "No local history is stored" })).toBeTruthy();
   });

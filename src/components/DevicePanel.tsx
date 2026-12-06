@@ -24,11 +24,13 @@ export function DevicePanel({
   monitoring = true,
   onSessionChange,
   onSnapshotChange,
+  onMetadataChange,
   mode = "simple",
 }: {
   monitoring?: boolean;
   onSessionChange?: (session: DeviceSessionView) => void;
   onSnapshotChange?: (snapshot: DeviceSnapshot | null) => void;
+  onMetadataChange?: (metadata: DeviceMetadata | null) => void;
   mode?: "simple" | "advanced";
 }) {
   const desktopShell = isDesktopShell();
@@ -109,6 +111,10 @@ export function DevicePanel({
   useEffect(() => {
     onSnapshotChange?.(snapshot);
   }, [onSnapshotChange, snapshot]);
+
+  useEffect(() => {
+    onMetadataChange?.(metadata);
+  }, [metadata, onMetadataChange]);
 
   useEffect(
     () => () => {
@@ -200,7 +206,6 @@ export function DevicePanel({
     <section className="device-card" aria-labelledby="device-panel-title">
       <header className="device-card-header">
         <div>
-          <p className="eyebrow">READ-ONLY DEVICE CONNECTION</p>
           <h2 id="device-panel-title">Device connection</h2>
           <p>Connection status is checked every five seconds while this view is open.</p>
         </div>
@@ -267,7 +272,6 @@ export function DevicePanel({
             <section className="metadata-section" aria-labelledby="metadata-heading">
               <div className="metadata-heading-row">
                 <div>
-                  <p className="eyebrow">SUPPORTED DEVICE DETAILS</p>
                   <h3 id="metadata-heading">Selected device metadata</h3>
                 </div>
                 <button

@@ -1,49 +1,51 @@
 # SairTrace workstation design system
 
-Status: Phase 6B redesign implementation and local component checks are complete on `feature/phase-6-threat-detection`; owner visual acceptance remains pending. The native debug build starts, but this host's screenshot and WebView inspection paths could not render page content for review. The design is a local desktop interface for read-only Android inspection, not a general-purpose web dashboard.
+Status: Phase 6C rebuilt the presentation on `feature/phase-6-threat-detection`. Owner visual acceptance remains pending; Phase 6 is unapproved and unmerged. The design is a compact desktop security workspace, not a web dashboard.
 
-## Product hierarchy
+## Direction
 
-- **Workspace navigation** groups Overview, App inventory, and Threat detection as current workflows. Activity Trace and History remain visibly planned/unavailable.
-- **Device context** stays in the sidebar and top toolbar. It uses the current backend model hint and connection state; full serials are not rendered there.
-- **Primary content** uses a consistent page heading and one main workspace. Overview favors actual inventory/scan summaries and next actions instead of implementation notes.
-- **Threat detection** gives scan strategy and start/cancel controls, then stage, elapsed time, observed transfer, coverage, progressive findings, and expandable evidence. Quick, Smart and Deep budgets remain visible; Smart separates access-triage and rotating package-sample metadata.
-- **Settings** exposes only working preferences and current tool facts: theme, information mode, default scan strategy, ADB version/source when checked, privacy and About.
+- Dark is the primary theme. Light and System remain supported and use the same semantic roles.
+- The shell keeps workspace navigation, the current device context, contextual actions, and application status visible without turning every task into a long scrolling page.
+- Overview surfaces only values present in the current selected session. Inventory uses a bounded table and a separate detail pane. Scan setup, running progress, results, and coverage have distinct visual states.
+- Simple mode keeps the primary decision and next action clear. Advanced mode adds evidence, rule IDs, provenance, technical fields, and bounded scan diagnostics. Both modes use the same Rust engine and commands.
+- The interface avoids health scores, generic dashboard metrics, repeated uppercase labels, decorative safety copy, and fabricated history.
 
-## Modes
+## Tokens, type, and surfaces
 
-Simple and Advanced share all device, scan, and detection rules. Simple Mode favors ordinary-language states, next steps, concise findings, package identities, and useful status controls. Advanced Mode adds permission identifiers, AppOps/evidence provenance, rule IDs, confidence/coverage, detailed package metadata, and structured operation diagnostics. Mode never changes the command set, device target, resource budgets, or read-only behavior.
+`src/styles.css` defines semantic `--st-*` tokens for canvas, surface levels, ink, muted ink, borders, sidebar, accent, state colors, focus, and shadows. `src/workstation.css` consumes these roles across both themes. The dark sidebar is a fixed brand surface; content, panels, menus, status, and error states follow theme tokens. Status is also expressed with text and icon shape, not color alone.
 
-## Visual tokens and surfaces
+Inter Variable is self-hosted from the pinned `@fontsource-variable/inter` package. Its SIL Open Font License is included at [licenses/Inter-OFL.txt](licenses/Inter-OFL.txt). There are no remote font or image requests. The compact type scale and short labels reserve uppercase styling for rare navigational markers; page titles and section headings use ordinary sentence case.
 
-The CSS variables named `--st-*` are semantic colors for canvas, ink/muted ink, lines, surfaces, sidebar, accent, neutral blue, warning, and danger. Light and dark palettes share these semantic roles. Theme preference is `system`, `light`, or `dark`; system mode follows `prefers-color-scheme`.
+Spacing and surface depth distinguish the page canvas, working area, and selected/evidence state. Keep borders sparse, cards shallow, and application tables dense. The inventory is paged to at most 100 rows and has an independent detail pane. Loading, empty, error, partial, and unavailable states use the same surface and status tokens. Reduced-motion and visible keyboard focus styles are supported.
 
-Use a compact type scale with strong page-title and section-title contrast, readable body copy, and small uppercase eyebrow labels only for navigational context. Spacing and borders should define groups; reserve tinted surfaces for selected, warning, and evidence states. Keep radii modest and avoid nested card-on-card layouts. Status must remain understandable without color alone. Controls keep visible keyboard focus and standard platform interaction patterns.
+## Components and libraries
 
-Responsive rules preserve the workstation layout at normal desktop window sizes, then collapse the sidebar/content and inventory/scan grids at narrower widths. Respect `prefers-reduced-motion`; animation must be short and functional rather than decorative. Long package IDs and diagnostics wrap rather than widening the window.
+`src/components/ui/` contains SairTrace-owned Button, Badge, Input, Select, and Tabs APIs. Select and Tabs compose Radix primitives for keyboard and focus handling. Lucide provides consistent icons. This follows shadcn/ui's source-composition model: the application owns the component code and styling; shadcn is not a runtime component dependency. Existing local component APIs are used instead of adding a theme framework or a second design system.
 
-## Local preferences and data
+The remaining native checkbox and text-entry controls have SairTrace styling and accessible labels. Product dropdowns for profiles, filters, settings, and scan strategy use the Radix-based Select control. No dialog, tooltip, toast, or context menu has a product workflow that needs it yet; when one is introduced, use a Radix primitive with semantic tokens, keyboard dismissal, focus return, and no device data in transient notifications. Do not add unused component packages.
 
-Only allowlisted preferences are stored locally: theme (`st.theme`), information mode (`st.mode`), and default scan strategy (`st.scanStrategy`). Invalid or unavailable stored values fall back to safe defaults. Device snapshots, inventory rows, scan reports, and findings are transient and are cleared when the selected session changes. No scan history or diagnostic upload is introduced.
+The inventory's existing bounded pagination and table satisfy current use. TanStack Table and Virtual were evaluated and deferred: there is no measurement showing that the current 100-row page is a rendering bottleneck. Revisit if a measured workload exceeds this bound or requires column interactions not supported by the current view.
 
-## Component implementation and dependency review
+## Navigation and workspace behavior
 
-The application uses React, TypeScript, and Tailwind CSS 4 with local semantic `--st-*` tokens. Phase 6B adds small local `Button`, `Badge`, `Input`, `SelectControl`, and `Tabs` components in `src/components/ui/`. Select and Tabs use Radix React primitives for keyboard and focus behavior; Button, Badge, and Input keep a small SairTrace-owned API. This follows shadcn/ui's source-composition approach without treating shadcn as a runtime component library or copying its dashboard appearance. The component styles are customized for SairTrace's compact, high-contrast workstation layout.
+- The collapsible sidebar keeps Overview, App inventory, and Threat detection visible, with Activity Trace and History clearly unavailable.
+- The selected-device context appears in the shell. Device connection controls remain mounted while navigating so authorization/session state is not lost. A changed session clears inventory and findings.
+- Overview prioritizes the selected device, package count when loaded, latest scan when run, coverage, and guided connection steps. Scan actions stay disabled without a ready selected session.
+- Inventory uses compact rows, package-name fallback, search and filters, plus contextual detail sections. Metadata and permissions remain independently loaded and errors remain attached to their own inspection.
+- Threat detection distinguishes configuration, active progress, results, partial coverage, and errors. Completion does not imply complete coverage or safety.
+- Settings expose only persisted preferences and validated tool facts.
 
-The new runtime dependencies are `@radix-ui/react-select`, `@radix-ui/react-tabs`, and `lucide-react`; licenses were reviewed as MIT / ISC. Existing `@testing-library` dependencies remain test-only. Lucide replaces per-state ad hoc symbols. A local system-font stack (`Segoe UI Variable`, then `Segoe UI`) avoids remote fetches and an unreviewed bundled font asset.
+## Development preview
 
-The inventory uses a semantic table with a bounded 100-row page and a dedicated detail pane. Existing sorting/filtering needs do not justify TanStack Table or Virtual yet; performance is bounded by page size and the inventory itself. Revisit only if measured large inventory rendering becomes a bottleneck. Light, dark, and system themes use shared semantic roles; every workspace surface inherits its theme token rather than fixed white panels. Active selection, focus, warning and finding states are distinct and not expressed by color alone.
+The standalone Vite entry in `preview/` exercises disconnected and connected states, inventory details, active/completed/partial scans, findings, insufficient evidence, errors, both themes, and both information modes. It is served by `pnpm ui:preview` on loopback and built separately by `pnpm ui:preview:build` into ignored `preview-dist/`.
 
-## Verification checklist
+Preview components use only `org.example.*` fixtures and do not import device, inventory, APK, permission, or scan IPC adapters. The visible banner labels all values as synthetic. The production Tauri build uses only `index.html` and the normal `src/main.tsx` entry; `pnpm check` builds that production entry, and the verification record also checks that fixture markers are absent from `dist/`.
 
-- Navigate by keyboard and confirm visible focus and a working skip link.
-- Check Simple and Advanced across device, inventory, scan and settings workflows; confirm concise user guidance versus technical evidence.
-- Switch light/dark/system theme and confirm persistence after restart.
-- Resize across desktop and narrow layouts; confirm no clipped controls or horizontal page overflow.
-- Check reduced-motion preferences.
-- Confirm errors expose no serial, raw ADB output, or private app data; copy diagnostics in Advanced Mode.
-- Confirm overview values come only from the current session's actual inventory or scan.
+## Visual acceptance checklist
 
-Automated component and theme-preference checks pass. A source-level calculation over the authored text and surface tokens gave a minimum contrast ratio of 4.73:1 in Light and 6.09:1 in Dark. This does not verify every rendered state; the actual native Light/Dark visual checklist remains for owner review because this host produced a black `PrintWindow` capture and no WebView controls through UI Automation.
-
-Automated component and interaction checks can verify semantics and state transitions but do not replace visual contrast/spacing review or owner acceptance in the native WebView. Current native screenshot and live scan acceptance are recorded separately in [TESTING](TESTING.md).
+- Review the latest native Tauri window at a normal desktop size in Light, Dark, and System themes.
+- Check the disconnected and selected-device states, profile picker, compact application table/detail pane, Advanced mode, progress, findings, partial coverage, and errors.
+- Use keyboard navigation for the sidebar, tabs, and dropdowns; verify visible focus and focus return.
+- Resize the window and confirm that table and detail areas scroll independently without horizontal page overflow.
+- Confirm product views contain only current-session values and that the development preview warning remains visible.
+- Owner visual acceptance is pending. Browser preview, component tests, and a process startup smoke do not count as owner acceptance.
