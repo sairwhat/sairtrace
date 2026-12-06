@@ -20,6 +20,14 @@ Unavailable extraction, failed parsing, contradictory observations, and session 
 
 ## Build and safe test use
 
-The project pins Android Gradle Plugin 9.5.0 and compile SDK 36. AGP 9.5 requires Gradle 9.6 or newer according to the [official compatibility table](https://developer.android.com/build/releases/about-agp). No Gradle wrapper binary is included. Open the directory in Android Studio or use a locally installed compatible Gradle and Android platform SDK. Building the APKs does not install them. Do not install or enable any fixture on a personal device. Use an isolated emulator or dedicated test device; any accessibility or device-admin enablement must be an explicit operator action and must be removed after the test.
+Prerequisites: JDK 17 or later; locally installed Gradle 9.6 or later; Android SDK Platform 36; and Android SDK Build-Tools 36.0.0. This project pins Android Gradle Plugin 9.5.0 and compile SDK 36. The AGP/Gradle pairing is listed in the [official Android Gradle Plugin compatibility table](https://developer.android.com/build/releases/about-agp). No Gradle wrapper binary is included. Install the SDK packages through Android Studio SDK Manager or `sdkmanager` and accept their terms yourself; this repository does not bundle Android SDK components.
+
+From this directory, verify the toolchain with `java -version`, `gradle --version`, and `adb version`. If the SDK is not in the standard location, set `ANDROID_HOME` to its absolute root for the build process. List generated tasks with `gradle :app:tasks --all`. Build the nine debug APK variants without installing them with:
+
+```powershell
+gradle :app:assembleNormalDebug :app:assembleBlankLabelDebug :app:assembleWhitespaceLabelDebug :app:assembleTransparentIconDebug :app:assembleMissingIconDebug :app:assembleNoLauncherDebug :app:assembleSensitivePermissionDebug :app:assembleBackgroundServiceDebug :app:assembleCombinedConcernDebug
+```
+
+The generated APKs are under `app/build/outputs/apk/<flavor>/debug/`. Do not invoke an `install*` task on a personal device. Use an isolated disposable emulator or dedicated test device; any accessibility or device-admin enablement must be a separate operator action and must be removed after the test. Building APKs does not install or enable them.
 
 Expected rule and classification comparisons for abstract evidence are automated in the Rust core tests. APK manifests are authored to expose resource and package-manager scenarios, but this project has not been built or installed in the current environment because the Android platform SDK and Gradle executable are not installed. APK-level results are therefore pending isolated emulator/device verification. No test APK is checked in or installed on the Galaxy A71.

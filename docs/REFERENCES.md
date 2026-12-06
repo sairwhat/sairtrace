@@ -1,5 +1,19 @@
 # Technical references
 
+## Phase 6C evidence-collection study (reviewed 2026-12-06)
+
+- [Android package visibility](https://developer.android.com/training/package-visibility) and [declaring package visibility](https://developer.android.com/training/package-visibility/declaring) - Android 11+ filtering, narrow queries and broad `QUERY_ALL_PACKAGES` declarations.
+- [Google Play QUERY_ALL_PACKAGES policy](https://support.google.com/googleplay/android-developer/answer/10158779?hl=en) - restricted permission review context; an eligible use case is not an approval guarantee.
+- [PackageInfo](https://developer.android.com/reference/android/content/pm/PackageInfo) and [ApplicationInfo](https://developer.android.com/reference/android/content/pm/ApplicationInfo) - package metadata, permission flags, labels, icons and application flags.
+- [LauncherApps](https://developer.android.com/reference/android/content/pm/LauncherApps) - launcher activity queries and profile-aware `UserHandle` API surface.
+- [AccessibilityManager](https://developer.android.com/reference/android/view/accessibility/AccessibilityManager) and [DevicePolicyManager](https://developer.android.com/reference/android/app/admin/DevicePolicyManager) - supported caller-context service/admin observations.
+- [AppOpsManager](https://developer.android.com/reference/android/app/AppOpsManager), [NotificationManager listener access](https://developer.android.com/reference/android/app/NotificationManager#isNotificationListenerAccessGranted(android.content.ComponentName)), [PackageManager install-source access](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls()), [UsageStatsManager](https://developer.android.com/reference/android/app/usage/UsageStatsManager), [VpnManager](https://developer.android.com/reference/android/net/VpnManager), and [PowerManager battery exemption](https://developer.android.com/reference/android/os/PowerManager#isIgnoringBatteryOptimizations(java.lang.String)) - API-specific visibility and caller/package constraints.
+- [Android App Bundle format](https://developer.android.com/guide/app-bundle/app-bundle-format) and [reduce APK size / split APK context](https://developer.android.com/topic/performance/reduce-apk-size) - APK splits and delivery format.
+- [APK Signature Scheme v2](https://source.android.com/docs/security/features/apksigning/v2) - signature-block placement and whole-APK integrity requirements.
+- [PKWARE ZIP APPNOTE](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) - ZIP end records and central-directory format.
+- [Android developer verification rollout](https://developer.android.com/blog/posts/android-developer-verification-rolling-out-to-all-developers-on-play-console-and-android-developer-console) - direct distribution implications; recheck before any companion release.
+- [Tauri v2 configuration](https://v2.tauri.app/reference/config/) and [Microsoft WebView2 environment options](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/webview2-idl) - app-data/WebView profile configuration for local desktop diagnostics.
+- [Inter Variable package metadata](https://github.com/fontsource/font-files/blob/main/fonts/variable/inter/README.md) - locally hosted font package information.
 Official references checked or identified on 2026-12-04. Recheck version-specific behavior during implementation; links are not evidence that SairTrace itself has been tested.
 
 - [Android Debug Bridge](https://developer.android.com/tools/adb) — device authorization, targeting, shell/package manager operations.
