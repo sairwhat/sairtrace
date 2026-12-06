@@ -389,7 +389,7 @@ The native window could not be captured reliably by this host: `CopyFromScreen` 
 
 ## Phase 6B detection coverage, fixture, and redesign verification (2026-12-06)
 
-Phase 6B was authorized on 2026-12-06 after the owner rejected the Phase 6A scan coverage and UI. The work remains on `feature/phase-6-threat-detection`; this verification does not record Phase 6 acceptance, authorize a merge, or authorize Phase 7. Device operations below were read-only, pinned to the explicitly selected Galaxy A71 Android 13 / API 33 session and primary profile 0. Device serials, transport IDs, package IDs selected by the rotating sampler, APK data, and raw device responses are not retained here.
+Phase 6B was authorized on 2026-12-06 after the owner rejected the Phase 6A scan coverage and UI. The primary implementation is commit `00fa4dd` on `feature/phase-6-threat-detection`; this verification does not record Phase 6 acceptance, authorize a merge, or authorize Phase 7. Device operations below were read-only, pinned to the explicitly selected Galaxy A71 Android 13 / API 33 session and primary profile 0. Device serials, transport IDs, package IDs selected by the rotating sampler, APK data, and raw device responses are not retained here.
 
 ### Real-device scan results
 
